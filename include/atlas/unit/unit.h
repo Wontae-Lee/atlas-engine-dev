@@ -5,6 +5,7 @@
 #include <atlas/spatial/ray.h>
 #include <atlas/sync/sync.h>
 
+#include <cmath>
 #include <optional>
 #include <utility>
 
@@ -27,6 +28,10 @@ namespace atlas {
  * without its matching velocity (or vice versa) the missing partner is
  * defaulted to zero, so @ref update never has to test acceleration without a
  * velocity to integrate into.
+ *
+ * A builder may instead prescribe an angular oscillation. Its analytic pose
+ * and derivatives replace the angular Euler channel while linear motion remains
+ * independent. The oscillation is stored by value and remains device-copyable.
  *
  * @note Rotation and translation live in the embedded @ref Sync; @ref move and
  *       @ref rotate mutate that pose in place (the rotate path also refreshes
@@ -62,18 +67,16 @@ public:
     }
 
     /**
-     * @brief Constructs a Unit with an explicit (optional) kinematic state.
+     * @brief Constructs ordinary linear/angular kinematics with oscillation absent.
      *
-     * The four optional kinematic arguments are first passed through
-     * @ref canonicalize_kinematics, which fills in a zero partner for any lone
-     * velocity/acceleration so the pairs are consistent, and only then stored.
-     *
-     * @param geometry             The collision shape, in its local frame.
-     * @param sync                 The local-to-world pose to place it at.
-     * @param velocity             Linear velocity in world units/second, or none.
-     * @param acceleration         Linear acceleration in world units/second^2, or none.
-     * @param angular_velocity     Angular velocity as an axis scaled by rad/second, or none.
-     * @param angular_acceleration Angular acceleration as an axis scaled by rad/second^2, or none.
+     * Missing velocity/acceleration partners are filled with zero by the full
+     * value constructor. Existing six-argument calls retain this behavior.
+     * @param geometry Local-frame collision shape.
+     * @param sync Local-to-world pose.
+     * @param velocity Optional linear velocity in world units/second.
+     * @param acceleration Optional linear acceleration in world units/second squared.
+     * @param angular_velocity Optional angular velocity in radians/second.
+     * @param angular_acceleration Optional angular acceleration in radians/second squared.
      */
     ATLAS_ALL_DEVICE ATLAS_FORCE_INLINE
     Unit(Geometry geometry,
@@ -82,18 +85,65 @@ public:
          std::optional<Float3> acceleration,
          std::optional<Float3> angular_velocity,
          std::optional<Float3> angular_acceleration) noexcept
-        : _geometry(std::move(geometry))
-        , _sync(std::move(sync)) {
-        Unit::canonicalize_kinematics(
-            velocity,
-            acceleration,
-            angular_velocity,
-            angular_acceleration);
+        : Unit(std::move(geometry), std::move(sync),
+               std::move(velocity), std::move(acceleration),
+               std::move(angular_velocity), std::move(angular_acceleration),
+               std::nullopt, std::nullopt, std::nullopt,
+               std::nullopt, std::nullopt, std::nullopt) {
+    }
 
-        _velocity             = std::move(velocity);
-        _acceleration         = std::move(acceleration);
-        _angular_velocity     = std::move(angular_velocity);
-        _angular_acceleration = std::move(angular_acceleration);
+    /**
+     * @brief Constructs every pose, kinematic, and optional oscillation member.
+     *
+     * Oscillation inputs must be either all absent or a complete valid state;
+     * Builder validates this host-side, as with other device-callable value
+     * constructors. A configured axis is normalized and the supplied elapsed
+     * time and angle initialize the current pose increment and derivatives.
+     * @param geometry Local-frame collision shape.
+     * @param sync Local-to-world pose at the supplied oscillation angle.
+     * @param velocity Optional linear velocity in world units/second.
+     * @param acceleration Optional linear acceleration in world units/second squared.
+     * @param angular_velocity Optional ordinary angular velocity.
+     * @param angular_acceleration Optional ordinary angular acceleration.
+     * @param angular_oscillation_axis Optional finite nonzero world-space axis.
+     * @param angular_oscillation_amplitude Optional signed maximum angle in radians.
+     * @param angular_oscillation_period Optional finite positive full cycle duration.
+     * @param angular_oscillation_smooth Optional cosine-easing choice.
+     * @param angular_oscillation_elapsed Optional elapsed time in [0, period).
+     * @param angular_oscillation_angle Optional angle already applied to sync.
+     */
+    ATLAS_ALL_DEVICE ATLAS_FORCE_INLINE
+    Unit(Geometry geometry,
+         Sync sync,
+         std::optional<Float3> velocity,
+         std::optional<Float3> acceleration,
+         std::optional<Float3> angular_velocity,
+         std::optional<Float3> angular_acceleration,
+         std::optional<Float3> angular_oscillation_axis,
+         std::optional<float> angular_oscillation_amplitude,
+         std::optional<float> angular_oscillation_period,
+         std::optional<bool> angular_oscillation_smooth,
+         std::optional<float> angular_oscillation_elapsed,
+         std::optional<float> angular_oscillation_angle) noexcept
+        : _geometry(std::move(geometry))
+        , _sync(std::move(sync))
+        , _velocity(std::move(velocity))
+        , _acceleration(std::move(acceleration))
+        , _angular_velocity(std::move(angular_velocity))
+        , _angular_acceleration(std::move(angular_acceleration))
+        , _angular_oscillation_axis(std::move(angular_oscillation_axis))
+        , _angular_oscillation_amplitude(angular_oscillation_amplitude)
+        , _angular_oscillation_period(angular_oscillation_period)
+        , _angular_oscillation_smooth(angular_oscillation_smooth)
+        , _angular_oscillation_elapsed(angular_oscillation_elapsed)
+        , _angular_oscillation_angle(angular_oscillation_angle) {
+        Unit::canonicalize_kinematics(_velocity, _acceleration, _angular_velocity, _angular_acceleration);
+        if (_angular_oscillation_axis.has_value()) {
+            const Float3& axis        = *_angular_oscillation_axis;
+            const float scale         = atlas::abs(axis).max();
+            _angular_oscillation_axis = atlas::normalized_or(axis / Float3(scale), Float3(0.0f));
+            advance_angular_oscillation(0.0f);
+        }
     }
 
     /**
@@ -114,6 +164,8 @@ public:
 
     /**
      * @brief Replaces the pose, leaving geometry and kinematics unchanged.
+     * An active angular oscillation keeps its phase and applies subsequent
+     * angular increments to this pose.
      * @param sync The new local-to-world pose; moved in.
      */
     ATLAS_ALL_DEVICE ATLAS_FORCE_INLINE void
@@ -130,14 +182,15 @@ public:
      * velocity is absent (a static body). For the angular channel the angular
      * velocity's magnitude is the rotation rate and its direction the axis; a
      * zero-magnitude angular velocity applies no rotation to avoid normalizing a
-     * zero axis.
+     * zero axis. A configured oscillation replaces this angular integration
+     * with its analytic pose, angular velocity, and angular acceleration.
      *
-     * @param dt Time step in seconds. Non-positive @p dt (including NaN, which
-     *           fails the `> 0` test) is ignored and the pose is left untouched.
+     * @param dt Time step in seconds. Non-positive or non-finite values are
+     *           ignored and the pose is left untouched.
      */
     ATLAS_ALL_DEVICE ATLAS_FORCE_INLINE void
     update(const float dt) noexcept {
-        if (!(dt > 0.0f)) return;
+        if (!(dt > 0.0f) || !atlas::isfinite(dt)) return;
 
         if (_velocity.has_value()) {
 
@@ -148,7 +201,9 @@ public:
             move((*_velocity) * dt);
         }
 
-        if (_angular_velocity.has_value()) {
+        if (_angular_oscillation_axis.has_value()) {
+            advance_angular_oscillation(dt);
+        } else if (_angular_velocity.has_value()) {
 
             if (_angular_acceleration.has_value()) {
                 *_angular_velocity += (*_angular_acceleration) * dt;
@@ -181,7 +236,8 @@ public:
      * Composes the incremental rotation on the left of the current orientation
      * (world-frame rotation) and renormalizes to counter drift, then rebuilds
      * the pose's cached matrices. A zero-length axis is a no-op, guarding against
-     * building a rotation from a degenerate axis.
+     * building a rotation from a degenerate axis. An active oscillation keeps
+     * its phase and applies subsequent angular increments to the rotated pose.
      *
      * @param axis      Rotation axis in world space; need not be unit length (it
      *                  is normalized internally) but must be non-zero to have effect.
@@ -201,9 +257,57 @@ public:
 
         // Left-multiply: the new rotation is applied in the world frame, and the
         // result is renormalized so repeated steps do not accumulate scale drift.
-        _sync.orientation = (rotation * _sync.orientation).normalized();
+        _sync.set_orientation((rotation * _sync.orientation).normalized());
+    }
 
-        _sync.rebuild_matrices();
+    /**
+     * @brief Applies the configured periodic angular increment and its wall-motion derivatives.
+     *
+     * Smooth motion uses a cosine profile; otherwise each half-cycle has a
+     * constant signed speed and reverses instantly at its endpoint. Reducing
+     * the step before adding it keeps float phase accumulation finite.
+     * Advances only the angular oscillation, leaving linear motion untouched.
+     * A Unit without oscillation is unchanged.
+     * @param dt Elapsed seconds; zero evaluates the current phase, negative or
+     *           non-finite values are ignored.
+     */
+    ATLAS_ALL_DEVICE ATLAS_FORCE_INLINE void
+    advance_angular_oscillation(const float dt) noexcept {
+        if (!_angular_oscillation_axis.has_value() || !(dt >= 0.0f) || !atlas::isfinite(dt)) return;
+
+        const float period           = *_angular_oscillation_period;
+        const float amplitude        = *_angular_oscillation_amplitude;
+        const float step             = std::fmod(dt, period);
+        const float remaining        = period - *_angular_oscillation_elapsed;
+        const float elapsed          = step >= remaining
+                     ? step - remaining
+                     : *_angular_oscillation_elapsed + step;
+        _angular_oscillation_elapsed = elapsed < period ? elapsed : 0.0f;
+
+        const float phase = *_angular_oscillation_elapsed / period;
+        float angle;
+        float speed;
+        float acceleration;
+
+        if (*_angular_oscillation_smooth) {
+            const float radians       = 2.0f * atlas::pi * phase;
+            const float maximum_speed = (amplitude / period) * atlas::pi;
+            angle                     = amplitude * (0.5f * (1.0f - std::cos(radians)));
+            speed                     = maximum_speed * std::sin(radians);
+            acceleration              = ((maximum_speed / period) * (2.0f * atlas::pi)) * std::cos(radians);
+        } else {
+            const bool closing = phase < 0.5f;
+            angle              = amplitude * (2.0f * (closing ? phase : 1.0f - phase));
+            speed              = (amplitude / period) * (closing ? 2.0f : -2.0f);
+            acceleration       = 0.0f;
+        }
+
+        const Float3& axis = *_angular_oscillation_axis;
+        rotate(axis, angle - *_angular_oscillation_angle);
+        _angular_oscillation_angle = angle;
+
+        _angular_velocity     = axis * speed;
+        _angular_acceleration = axis * acceleration;
     }
 
     /**
@@ -393,9 +497,6 @@ private:
         }
     }
 
-    /// Grants the builder access to move members directly into a bare Unit.
-    friend class Builder;
-
 private:
     Geometry _geometry; ///< Collision shape in its local frame.
 
@@ -408,6 +509,18 @@ private:
     std::optional<Float3> _angular_velocity; ///< Angular velocity (axis * rad/s), or empty.
 
     std::optional<Float3> _angular_acceleration; ///< Angular acceleration (axis * rad/s^2), or empty.
+
+    std::optional<Float3> _angular_oscillation_axis; ///< Normalized world-space axis; empty selects ordinary angular motion.
+
+    std::optional<float> _angular_oscillation_amplitude; ///< Signed maximum displacement in radians, or absent.
+
+    std::optional<float> _angular_oscillation_period; ///< Positive full cycle duration in seconds, or absent.
+
+    std::optional<bool> _angular_oscillation_smooth; ///< Cosine easing when true; constant-speed half-cycles when false; absent when disabled.
+
+    std::optional<float> _angular_oscillation_elapsed; ///< Time reduced modulo the period, or absent when oscillation is disabled.
+
+    std::optional<float> _angular_oscillation_angle; ///< Last evaluated angle for the next increment, or absent when disabled.
 };
 
 /**
@@ -482,6 +595,28 @@ public:
     with_angular_acceleration(const Float3& alpha) noexcept;
 
     /**
+     * @brief Prescribes repeated rotation with configurable smoothing and initial phase.
+     *
+     * Rotation is about a fixed world-space axis through the Unit translation.
+     * Smooth motion uses amplitude/2 * (1 - cos(2*pi*t/period)) and starts at
+     * rest when elapsed is zero. With smoothing disabled, each half-cycle has
+     * constant angular speed and reverses instantly at its endpoint;
+     * acceleration is zero between turns.
+     * Construction applies the angle and derivatives at elapsed to the supplied pose.
+     * Linear motion may coexist; explicit angular kinematics may not.
+     *
+     * @param axis Finite nonzero world-space axis, normalized by build().
+     * @param amplitude Finite signed maximum angle from the supplied reference pose, in radians.
+     * @param period Finite positive full cycle duration in seconds.
+     * @param smooth Enables cosine easing; false selects constant-speed half-cycles.
+     * @param elapsed Initial cycle time in seconds, finite and in [0, period).
+     * @return `*this`, for chaining; build() validates all inputs and finite derivatives.
+     */
+    ATLAS_HOST Builder&
+    with_angular_oscillation(const Float3& axis, float amplitude, float period,
+                             bool smooth = true, float elapsed = 0.0f) noexcept;
+
+    /**
      * @brief Validates the staged fields, canonicalizes kinematics, and builds the Unit.
      *
      * Moves the geometry, pose, and (zero-filled) kinematic optionals into a new
@@ -490,7 +625,8 @@ public:
      *
      * @return The assembled @ref Unit.
      * @throws std::runtime_error if geometry or sync is unset, or if an
-     *         acceleration is present without its matching velocity.
+     *         acceleration is present without its matching velocity, or the
+     *         oscillation parameters are invalid or conflict with angular kinematics.
      */
     ATLAS_NODISCARD ATLAS_HOST Unit
     build();
@@ -509,7 +645,10 @@ private:
      *
      * @throws std::runtime_error when geometry is unset, sync is unset, a linear
      *         acceleration is present without a linear velocity, or an angular
-     *         acceleration is present without an angular velocity.
+     *         acceleration is present without an angular velocity, or oscillation
+     *         inputs are non-finite, degenerate, have elapsed time outside
+     *         [0, period), conflict with angular kinematics, or produce
+     *         derivatives outside the finite float range.
      */
     ATLAS_HOST void
     validate() const;
@@ -526,6 +665,18 @@ private:
     std::optional<Float3> _angular_velocity; ///< Staged angular velocity, or unset.
 
     std::optional<Float3> _angular_acceleration; ///< Staged angular acceleration, or unset.
+
+    std::optional<Float3> _angular_oscillation_axis; ///< Staged axis; presence enables periodic angular motion.
+
+    std::optional<float> _angular_oscillation_amplitude; ///< Staged signed amplitude in radians, or unset.
+
+    std::optional<float> _angular_oscillation_period; ///< Staged full cycle duration in seconds, or unset.
+
+    std::optional<bool> _angular_oscillation_smooth; ///< Staged cosine-easing choice, or unset when oscillation is absent.
+
+    std::optional<float> _angular_oscillation_elapsed; ///< Staged initial cycle time in [0, period), defaulting to zero in the setter.
+
+    std::optional<float> _angular_oscillation_angle; ///< Staged angle, initialized to zero when oscillation is configured.
 };
 
 }

@@ -86,8 +86,47 @@ explains how to add the next example.
 
 A `unit` contains a required `geometry` and optional `translation`,
 `orientation`, `velocity`, `acceleration`, `angular_velocity`, and
-`angular_acceleration`. It combines local geometry with a world pose and
-optional motion. Geometry types and their principal fields are:
+`angular_acceleration`. For repeated opening and closing, use
+`angular_oscillation` instead of `angular_velocity` / `angular_acceleration`:
+
+```json
+"angular_oscillation": {"axis": [1, 0, 0], "amplitude": 0.34906585, "period": 4.0, "smooth": true, "elapsed": 0.0}
+```
+
+`axis`, `amplitude`, and `period` are required. `axis` is a nonzero world-space rotation axis,
+`amplitude` is the signed maximum angular displacement in radians, and `period`
+is a positive number of simulation seconds for a complete close/open cycle.
+`smooth` is an optional boolean that defaults to `true`; other JSON types are
+rejected. `elapsed` is an optional number in seconds, defaulting to `0.0`;
+booleans, strings, and null are rejected. Core builders require finite
+`0 <= elapsed < period`, validate the other numeric values, and reject
+conflicting angular kinematics. The Unit's configured orientation is the
+zero-angle reference; construction applies the angle and derivatives at
+`elapsed`, so a nonzero value starts partway through the cycle. Linear motion
+is not advanced during this initialization.
+
+In the formulas below, `time = simulation_time + elapsed`. With `smooth: true`,
+the angle relative to the reference orientation is
+`amplitude * (1 - cos(2*pi*time/period)) / 2`: at cycle time zero it is at rest
+at the reference pose, reaches `amplitude` halfway through the period, and
+returns to the reference pose at rest. With `smooth: false`, the angle follows a triangular wave:
+`2*amplitude*phase` for `phase < 0.5`, and `2*amplitude*(1-phase)` otherwise,
+where `phase = (time mod period) / period`. Angular speed stays constant within
+each half-cycle and reverses immediately at the endpoints. At each reversal,
+the angular velocity belongs to the new half-cycle: `+2*amplitude/period` at
+phase zero and `-2*amplitude/period` at phase one-half. The ordinary acceleration
+field is zero; the instantaneous reversal has no finite acceleration value.
+
+Motion advances only with simulation steps; pause freezes it and restart
+restores the configured elapsed time, pose, and derivatives. Rotation is about
+the Unit's translation, so express mesh
+vertices relative to a hinge and place that hinge with `translation`.
+The live Core collider uses the same pose and angular surface velocity that the
+renderer observes; no separate visual animation is needed. Linear translation
+may be combined with the oscillation.
+
+A Unit combines local geometry with its world pose and optional motion.
+Geometry types and their principal fields are:
 
 | `type` | Fields |
 |---|---|
@@ -98,8 +137,15 @@ optional motion. Geometry types and their principal fields are:
 | `sphere` | `center`, `radius` |
 | `square` | `center`, `normal`, `side_length` |
 | `triangle` | `a`, `b`, `c` |
-| `triangle_mesh` | `triangles`, each a three-vertex array |
+| `triangle_mesh` | `triangles`, each a three-vertex array, or `file` (OBJ path); optional `translation` |
 | `polygonal_prism` | `center`, `side_count`, `radius`, `height` |
+
+For `triangle_mesh`, `file` loads an OBJ through Core's
+`TriangleMesh::load_from_obj()`. Relative paths resolve from the process working
+directory. Use either `file` or nonempty `triangles`, not both. `translation` defaults
+to `[0,0,0]` and translates mesh vertices in local coordinates before the Unit
+pose is applied. For a hinge at `p`, use geometry `translation = -p` and Unit
+`translation = p`. The factory retains the resulting mesh for the session.
 
 `JsonCodec` checks JSON syntax, types, vector dimensions, enum spellings, and
 required fields for partial `validate` targets. Core builders perform Atlas
@@ -173,11 +219,23 @@ Core serialization.
 
 ## Rendering and lifetime
 
+Native applications may construct `RenderManager(initial_camera)` to choose
+their initial framing with a configured `Camera`. Each opened window receives
+a copy of that camera; the default constructor preserves the standard view.
+Use `Camera(position, target, up)` to set the initial pose at construction;
+`up` defaults to `(0, 1, 0)`. Projection settings retain their defaults and
+can be changed through the existing setters.
+This affects presentation only and adds no camera state to the Session or JSON
+simulation configuration.
+
 `RenderManager` selects one session by ID. Opening the same session again is
 idempotent; opening another while a window is active fails until the first is
 closed. Each frame obtains a fresh `Session::scene_view()`: live particle buffer
 views, current boundary poses and geometry descriptions, and Universe bounds.
-These views are borrowed from the live System and stored configuration. They
+Mesh views also borrow the factory-owned Core mesh used by the simulation,
+including its local translation. Rendering does not reload OBJ files or rely on
+an inline JSON triangle array for file-backed meshes.
+These views are borrowed from the live System, retained meshes, and stored configuration. They
 must not survive a resize, restart, or session destruction. `RawStateProvider`
 uploads particle columns to reusable OpenGL buffers, passes geometry poses to
 `GeometryLayer`, and clears borrowed geometry references after the frame.

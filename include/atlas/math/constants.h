@@ -9,7 +9,7 @@ namespace atlas {
 /**
  * @brief The mathematical constant pi in single precision.
  *
- * Truncated to float precision from the full double-precision literal; used
+ * Rounded to float precision from the full decimal literal; used
  * across the engine for angular conversions and solid-angle sampling. Declared
  * `inline constexpr` so it is a single compile-time value shared by every
  * translation unit that includes this header, usable on host and device.

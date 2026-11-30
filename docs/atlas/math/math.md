@@ -200,12 +200,13 @@ all four components.
 
 ## `constants.h` — constants and scalar guards
 
-Every value is `inline constexpr float`, shared as one compile-time value across
-translation units on host and device.
+Constants are `inline constexpr float`, shared as compile-time values across
+translation units on host and device. Angular conversions and oscillation
+phases use the same single-precision `pi` as the rest of the engine.
 
 | Symbol | Value / meaning | Units |
 |---|---|---|
-| `pi` | 3.14159265… truncated to float | radians |
+| `pi` | 3.14159265… rounded to float | radians |
 | `SQRT_TWO` | √2, precomputed so thermal-velocity math avoids a runtime `sqrt` | — |
 | `eps` | `1e-6f`, near-zero / equality threshold (e.g. `Quaternion::operator==`, `is_identity`) | — |
 | `tol` | `1e-6f`, numerically equal to `eps` but named for convergence-tolerance intent | — |

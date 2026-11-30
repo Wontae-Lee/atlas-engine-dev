@@ -12,7 +12,8 @@ examples/
 │   └── 01_cylinder/     # main.cu, CMakeLists.txt, README.md
 ├── interactive/
 │   ├── 00_template/     # main.cpp, config.json, CMakeLists.txt, README.md, reference.jsonc
-│   └── 01_cylinder/     # main.cpp, config.json, CMakeLists.txt, README.md
+│   ├── 01_cylinder/     # main.cpp, config.json, CMakeLists.txt, README.md
+│   └── 02_intake/       # moving OBJ wings, config_1.json, config_2.json, main.cpp
 └── python/
     ├── 00_template/     # main.py, README.md, reference.py
     └── 01_cylinder/     # main.py, README.md
@@ -28,14 +29,14 @@ boundaries. Their defaults are smoke runs, not engineering benchmarks.
 
 ## Targets and entry points
 
-| Frontend | Template | Cylinder |
-|---|---|---|
-| C++ CMake target | `atlas_example_cpp_00_template` | `atlas_example_cpp_01_cylinder` |
+| Frontend                 | Template                                | Cylinder                                |
+|--------------------------|-----------------------------------------|-----------------------------------------|
+| C++ CMake target         | `atlas_example_cpp_00_template`         | `atlas_example_cpp_01_cylinder`         |
 | Interactive CMake target | `atlas_example_interactive_00_template` | `atlas_example_interactive_01_cylinder` |
-| Python script | `python/00_template/main.py` | `python/01_cylinder/main.py` |
+| Python script            | `python/00_template/main.py`            | `python/01_cylinder/main.py`            |
 
 `atlas_examples_cpp` builds both C++ programs. `atlas_examples_interactive`
-builds both windowed programs when rendering is enabled. `atlas_examples`
+builds all windowed programs when rendering is enabled. `atlas_examples`
 builds every enabled native example. Python scripts import the installed Atlas
 package and need no per-example CMake target.
 
@@ -68,8 +69,8 @@ See the [C++ template writing guide](cpp/00_template/README.md).
 ```bash
 cmake --preset tbb-release
 cmake --build --preset tbb-release --target atlas_examples_interactive
-./build/tbb-release/examples/interactive/00_template/atlas_example_interactive_00_template 40
-./build/tbb-release/examples/interactive/01_cylinder/atlas_example_interactive_01_cylinder 40
+./build/tbb-release/examples/interactive/00_template/atlas_example_interactive_00_template
+./build/tbb-release/examples/interactive/01_cylinder/atlas_example_interactive_01_cylinder
 ```
 
 These presets enable execution, rendering, and examples. OpenGL, GLEW, GLFW,
@@ -77,11 +78,11 @@ GLM, and a graphics display are required. For a single program, use
 `cmake --build --preset tbb-release --target atlas_example_interactive_01_cylinder`.
 Use `cuda-release` for the CUDA backend.
 
-Each executable loads its own `config.json`; it does not accept a case name.
-Omit the step limit (or pass zero) to run until the window closes. The positive
-limit counts simulation updates, not rendered frames. After the window loop,
-the example pauses the session, closes rendering, performs one additional
-headless step to demonstrate independent lifetimes, and closes the session.
+All Interactive examples follow `02_intake`: a sequential `main()`, JSON physics
+settings, constructor-based camera setup, and comments explaining the lifecycle.
+The template and cylinder each load their own `config.json`, accept no CLI
+options, and run until the window closes. They then close the session and
+application without an extra simulation step or progress output.
 Mouse drag or `W/A/S/D` orbits the camera, right drag or the wheel zooms,
 `1` through `7` select fixed views, and Escape closes the window.
 
@@ -97,6 +98,20 @@ Build that server separately with `--target atlas-interactive-app`. The
 explains strict JSON, configuration copying, installation, application/session
 ownership, and headless commands. `reference.jsonc` contains comments and is
 not accepted as runtime JSON.
+
+## Dynamic intake (Interactive)
+
+[`interactive/02_intake`](interactive/02_intake/README.md) loads the twelve intake
+wings and support from `assets/intake`. The wings repeatedly close inward by
+20 degrees and return to their original assembly, with moving-wall particle
+collisions. Build `atlas_example_interactive_02_intake` and run it without
+arguments for the traveling-wave case-2 window. The example has no CLI options;
+change the filename in `main()` from `config_2.json` to `config_1.json` and rebuild
+for synchronized motion. Both files contain hinge and oscillation settings.
+In case 2, neighboring wings differ by 1/12 cycle, including the last-to-first seam.
+Its guide explains both cases, the inferred hinges, motion/flow settings, and
+asset install.
+This example is currently implemented only for Interactive.
 
 ## Python
 
@@ -115,8 +130,9 @@ for initialization, ownership, state output, and adding components.
 
 ## Writing the next example
 
-1. Copy the frontend's `00_template` directory to `02_<descriptive_name>`, then
-   continue with `03_...`, `04_...`. Keep matching numbers and names across
+1. Copy the frontend's `00_template` directory to the next unused number,
+   currently `03_<descriptive_name>`. `02_intake` is reserved for the matching
+   intake setup in every frontend. Keep matching numbers and names across
    frontends when they demonstrate the same simulation.
 2. Implement the setup in that directory's `main.cu`, `main.py`, or
    `config.json`, using its template guide. Keep a local README explaining
@@ -125,7 +141,7 @@ for initialization, ownership, state output, and adding components.
    register the directory in the frontend's `CMakeLists.txt`, and add the target
    to its frontend aggregate. Reconfigure CMake. No dispatcher needs editing.
 4. Keep the existing backend/build-type presets. Select the new executable
-   with `cmake --build --preset tbb-release --target atlas_example_<frontend>_02_<name>`;
+   with `cmake --build --preset tbb-release --target atlas_example_<frontend>_03_<name>`;
    the aggregate targets include it through its local `add_dependencies` call.
 5. Build and run the new example and retained template/cylinder smoke runs.
    Keep common configurations physically equivalent where the APIs permit it.

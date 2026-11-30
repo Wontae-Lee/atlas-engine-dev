@@ -33,6 +33,7 @@ Atlas includes:
 | Build a native C++ simulation | [C++](#c) |
 | Run JSONL control or the OpenGL window | [Interactive](#interactive) |
 | Compare the maintained cylinder case across all frontends | [Examples](examples/README.md) |
+| Run intake wings repeatedly closing and opening | [Dynamic intake](examples/interactive/02_intake/README.md) |
 
 Clone the repository with its build dependencies:
 
@@ -162,7 +163,7 @@ For the native OpenGL window:
 sudo apt-get install -y libgl1-mesa-dev libglew-dev libglfw3-dev libglm-dev
 cmake --preset tbb-release
 cmake --build --preset tbb-release --target atlas_example_interactive_01_cylinder
-./build/tbb-release/examples/interactive/01_cylinder/atlas_example_interactive_01_cylinder 40
+./build/tbb-release/examples/interactive/01_cylinder/atlas_example_interactive_01_cylinder
 ```
 
 With rendering enabled, `atlas-interactive` accepts `render_open` and

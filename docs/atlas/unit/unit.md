@@ -20,7 +20,7 @@ captured by value into device lambdas.
 
 ## State it carries
 
-A `Unit` owns six members by value:
+A `Unit` owns its geometry, pose, and motion state by value:
 
 - **`Geometry _geometry`** — the collision shape in its own local frame. It is
   never modified by motion; all movement is carried by the pose.
@@ -31,6 +31,16 @@ A `Unit` owns six members by value:
   `_angular_acceleration` (axis scaled by rad/s²). An empty optional means "this
   channel is absent"; a body with no velocity is *static* and `update` is a no-op
   for it. `dynamic()` reports whether any linear or angular velocity is present.
+- **Angular oscillation members** — normalized world-space axis, signed
+  amplitude, positive period, smoothing flag, bounded single-precision elapsed
+  time, and the previous prescribed angle are each stored directly on Unit as
+  a `std::optional`. All are absent when oscillation is disabled. The builder
+  stages the same six optionals. `with_angular_oscillation()` engages them
+  together, setting elapsed time from the optional setter argument (default
+  zero) and the previous angle to zero. A
+  successful build transfers all six into Unit before evaluating the initial
+  pose and derivatives at that elapsed time, then resets every staged optional.
+  Angular derivatives populate the ordinary angular kinematic fields.
 
 The four kinematic fields are kept in a canonical pairing by
 `canonicalize_kinematics`: if an acceleration is present without its matching
@@ -40,9 +50,9 @@ velocity and lets `dynamic()` decide motion from velocity presence alone.
 
 ## Integrating the pose — `update(dt)`
 
-`update(float dt)` advances the pose by one step using **semi-implicit
-(symplectic) Euler**, and does nothing when `dt` is non-positive (the guard is
-`if (!(dt > 0.0f)) return;`, which also rejects NaN):
+`update(float dt)` advances ordinary kinematics by one step using
+**semi-implicit (symplectic) Euler**, and does nothing when `dt` is non-positive
+or non-finite. Without an angular oscillation, the integration is:
 
 ```cpp
 if (_velocity.has_value()) {
@@ -63,14 +73,131 @@ skipped when its velocity is absent. For rotation, the angular velocity's
 magnitude is the rate and its direction the axis; a zero-magnitude angular
 velocity applies no rotation, avoiding a normalize of a zero axis.
 
-Two lower-level mutators back `update` and are also public:
+The lower-level motion operations are also public:
 
 - **`move(delta)`** adds `delta` directly to `_sync.translation`; orientation and
   the cached matrices are untouched.
 - **`rotate(axis, angle_rad)`** left-multiplies an incremental
   `Quaternion::from_axis_angle` onto the current orientation (world-frame
-  rotation), renormalizes to counter drift, and calls `_sync.rebuild_matrices()`.
-  A zero-length axis is a no-op.
+  rotation), renormalizes to counter drift, and updates the cached matrices via
+  `Sync::set_orientation()`. A zero-length axis is a no-op. Oscillation uses this
+  same rotation path and does not change its phase when a caller rotates the pose.
+- **`advance_angular_oscillation(dt)`** advances only the configured oscillation
+  and its angular derivatives, applying its angle increment through `rotate()`.
+  It leaves translation unchanged. With no oscillation configured, or a negative
+  or non-finite timestep, it does nothing. A zero timestep evaluates the current
+  phase without advancing time; construction uses this to initialize the pose
+  increment and angular derivatives.
+
+## Prescribed angular oscillation
+
+Use `Unit::Builder::with_angular_oscillation(axis, amplitude, period, smooth, elapsed)`
+for a repeated closing/opening cycle. The fourth parameter defaults to `true`
+and the fifth to `0.0f`, so existing three- and four-argument calls retain their
+motion and start at phase zero. These are setter argument defaults: an
+unconfigured Unit or builder has no smoothing
+value because all its oscillation optionals are empty. The axis is expressed
+in world space and passes through the Unit's translation; the
+geometry must be centered on that pivot in its local coordinates. Amplitude is
+the signed angle in radians reached at half a cycle, and period is the duration
+of a complete cycle in seconds. `elapsed` selects the initial time within that
+cycle in seconds; it must be finite and satisfy `0 <= elapsed < period`.
+The supplied `Sync` is the zero-angle reference pose. Construction rotates it
+to the angle at `elapsed` and initializes velocity and acceleration at that
+same phase. No linear translation is advanced during this initialization.
+
+The formulas use cycle time `t = simulation_time + elapsed`. With
+`smooth = true` and the default zero elapsed time, the initial pose is the
+open/rest pose:
+
+```text
+theta(t) = amplitude / 2 * (1 - cos(2*pi*t/period))
+omega(t) = amplitude * pi / period * sin(2*pi*t/period)
+alpha(t) = 2 * amplitude * pi^2 / period^2 * cos(2*pi*t/period)
+```
+
+At cycle time zero smooth motion starts at zero angular velocity, reaches the
+specified amplitude at half a period with zero angular velocity again, and
+returns to the reference pose at rest at a full period. A nonzero initial
+elapsed time starts partway through this same trajectory.
+
+With `smooth = false`, the angle follows a triangular profile. For normalized
+phase `p = (t modulo period) / period`:
+
+```text
+0 <= p < 0.5:  theta = 2 * amplitude * p,       omega =  2 * amplitude / period
+0.5 <= p < 1:  theta = 2 * amplitude * (1 - p), omega = -2 * amplitude / period
+```
+
+This mode moves at constant speed and reverses direction
+instantaneously at each endpoint. At exactly half a period the reported
+velocity is the opening velocity; at exactly a whole period it is the closing
+velocity. Acceleration is reported as zero for each segment, including the
+sampled endpoints; an instantaneous reversal is not represented as a finite
+acceleration or impulse. Choose smooth motion when gradual acceleration and
+stopping are required.
+
+For either mode, a negative amplitude reverses the closing direction. Linear
+translation/acceleration may be combined with oscillation, so the pivot can also
+move.
+
+`update()` evaluates the prescribed angle, subtracts its previous value, and
+passes that increment to the existing `Unit::rotate()`. Elapsed time and all
+phase, angle, velocity, acceleration, and validation calculations use `float`.
+Elapsed time is reduced modulo the period to avoid unbounded growth; phase
+resolution remains limited by single-precision arithmetic. Rotation retains
+the ordinary quaternion normalization and floating-point roundoff of `rotate()`;
+there is no separate quaternion composition or pose-rebasing implementation.
+Phase calculations use the existing `pi` from `math/constants.h`.
+The angular velocity and acceleration accessors report the analytic
+world-space derivatives at the current phase. Collision responses therefore use
+the same motion as the rendered boundary. As with other moving colliders,
+particle intersections use the boundary pose at the current step; use a small
+time step relative to the motion period.
+
+```cpp
+Unit wing = Unit::builder()
+    .with_geometry(hinge_centered_geometry)
+    .with_sync(hinge_pose)
+    .with_angular_oscillation(Float3(1.0f, 0.0f, 0.0f), 0.35f, 4.0f)
+    .build();
+
+Unit constant_speed_wing = Unit::builder()
+    .with_geometry(hinge_centered_geometry)
+    .with_sync(hinge_pose)
+    .with_angular_oscillation(Float3(1.0f, 0.0f, 0.0f), 0.35f, 4.0f, false)
+    .build();
+
+Unit phase_shifted_wing = Unit::builder()
+    .with_geometry(hinge_centered_geometry)
+    .with_sync(hinge_pose)
+    .with_angular_oscillation(Float3(1.0f, 0.0f, 0.0f), 0.35f, 4.0f, true, 1.0f)
+    .build();
+```
+
+The Core builder rejects a non-finite or zero axis, non-finite amplitude,
+non-finite/non-positive period, elapsed time outside the finite `[0, period)`
+range, angular derivatives outside the finite float
+range, and combinations with explicit angular velocity or acceleration. Axis
+normalization scales by the largest absolute component before calling the
+existing `normalized_or()` helper, avoiding squared-length overflow or underflow
+for very large or small finite axes. Zero amplitude is accepted. Derivative
+range checks use the selected profile: smooth motion checks its maximum speed
+and acceleration, while constant-speed motion checks `2 * abs(amplitude) /
+period` and has zero segment acceleration.
+
+`set_sync()` and `rotate()` retain their ordinary pose-editing behavior. They
+leave the oscillation phase, axis, and derivatives unchanged; the next update
+applies only the next angular increment to the edited pose. `move()` translates
+the pivot normally. Rebuilding from the same configuration restores its
+configured initial elapsed time, pose, and derivatives. With elapsed omitted,
+this is phase zero: zero initial velocity in smooth mode or the closing
+velocity in constant-speed mode. A successful build resets every staged
+oscillation optional to empty. On reuse, calling `with_angular_oscillation()`
+without the optional arguments sets smoothing to `true` and elapsed to zero;
+omitting the setter leaves oscillation disabled. The
+direct optional motion members remain trivially copyable and use the same
+TBB/CUDA update path.
 
 ## Surface velocity — `surface_velocity(point)`
 
@@ -118,13 +245,44 @@ holds nothing derived that could go stale.)
 ## Trivial copyability
 
 `Unit` is trivially copyable: `Geometry` is a `DeviceVariant` (trivially
-copyable), `Sync` is a plain value type, and the four `std::optional<Float3>`
-members are optionals of a trivially copyable type. This is a hard requirement,
+copyable), `Sync` is a plain value type, and the kinematic and direct
+angular-oscillation optionals contain trivially copyable types. This is a hard
+requirement,
 not an accident — `Collider` leaves must be trivially copyable to live in a
 `DeviceVariant` union and be captured into device kernels, and each leaf owns a
 `Unit` by value. The class-level Doxygen phrases this as "trivially movable"; the
 type is in fact trivially copyable, which is the stronger property the collider
 relies on.
+
+## Value constructors
+
+The geometry/pose constructor creates a static Unit. The existing constructor
+with four additional optional kinematic arguments remains available; it
+delegates with all six oscillation optionals absent.
+
+The full value constructor accepts every motion field directly, in this order:
+
+```cpp
+Unit(geometry, sync,
+     velocity, acceleration, angular_velocity, angular_acceleration,
+     oscillation_axis, oscillation_amplitude, oscillation_period,
+     oscillation_smooth, oscillation_elapsed, oscillation_angle);
+```
+
+All twelve arguments are required for this overload; each motion argument is
+an optional. It canonicalizes the four ordinary kinematic fields, normalizes
+an enabled oscillation axis, and calls `advance_angular_oscillation(0.0f)` to
+evaluate the supplied phase. The elapsed time selects the phase; the previous
+angle records the displacement already represented by the supplied pose. The
+constructor applies their angle difference, so restoring a pose and its
+matching elapsed time/angle keeps that pose continuous.
+
+This value constructor assumes a complete, valid oscillation state when its
+axis is present: all six optionals must be engaged, with normalized elapsed time
+in `[0, period)` and valid numerical parameters. The host builder performs the
+parameter checks for normal construction and stages the requested initial
+elapsed time with previous angle zero, so the constructor applies the initial
+phase relative to the supplied reference pose.
 
 ## Building a Unit — `Unit::Builder`
 
@@ -145,11 +303,10 @@ Unit unit = Unit::builder()
 - **`with_sync`** takes a `SyncHostPtr` and stores a *value copy* of the pointee,
   so the built `Unit` owns its pose independently of the shared handle; a null
   handle throws.
-- **`build()`** runs `validate()`, canonicalizes the kinematics on local copies,
-  moves everything into a bare `Unit` (via friendship, bypassing the value
-  constructor since the kinematics are already canonical), then **resets the
-  builder's staged state** — it is single-use and must be reconfigured before a
-  second `build()`.
+- **`build()`** runs `validate()`, passes geometry, pose, and all ten motion
+  optionals to the full Unit constructor, then **resets the builder's staged
+  state**. Construction and phase initialization share the direct constructor's
+  implementation. The builder must be reconfigured before a second `build()`.
 - **`make_host_shared()`** builds and wraps the result in a
   `atlas::host_shared_ptr<Unit>`.
 
