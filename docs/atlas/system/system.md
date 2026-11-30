@@ -1,21 +1,12 @@
 # System
 
-`System` is the simulation driver. It owns the particle [`Fluid`](../fluid/fluid.md),
-the spatial [`Universe`](../universe/universe.md), the spatial-hashing searcher,
-source/generator pairs, solvers, colliders, sinks, and the optional per-cell
-[`Codec`](../codec/codec.md). One call to `System::update()` advances the physical
-simulation by one fixed timestep.
+`System` owns the particle [Fluid](../fluid/fluid.md), the [Universe](../universe/universe.md) grid,
+and the policies that act on them. Assemble a System with its builder, call
+`update()` for each fixed timestep, and read the resulting particle and cell state.
 
-`System` is a plain move-only orchestrator rather than a tagged-union leaf. Its
-subsystems are held by host smart pointers or device buffers, and its pipeline
-phases launch backend-selected kernels internally.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/system/system.h` | Driver API, pipeline phases, accessors, and `System::Builder` |
-| `src/atlas/system/system.cu` | Construction, state provisioning, the six pipeline phases, snapshots, and builder definitions |
+The System is move-only. It keeps the searcher, source/generator pairs, solvers,
+colliders, sinks, and optional [Codec](../codec/codec.md) in host smart pointers
+or backend buffers. Each phase launches its own backend operations.
 
 ## Builder
 
@@ -41,6 +32,25 @@ new System; a builder whose required pointers have moved needs reconfiguration
 before another build. Policy arrays retain their declared order. Core owns
 these checks for both native callers and Interactive: an Interactive `Session`
 owns a System through `CoreFactory`, but System has no Session dependency.
+
+### Assembly
+
+```cpp
+System system = System::builder()
+    .with_fluid(std::move(fluid))
+    .with_universe(std::move(universe))
+    .with_emitter(std::move(source), std::move(generator))
+    .with_solver(std::move(solver))
+    .with_collider(collider)
+    .with_sink(sink)
+    .with_codec(std::move(codec))
+    .with_dt(1.0e-3f)
+    .build();
+
+for (std::size_t step = 0; step < steps; ++step) {
+    system.update();
+}
+```
 
 ## Step pipeline
 
@@ -125,21 +135,15 @@ expose current boundary poses to native consumers. CUDA configurations copy only
 the small collider/sink metadata arrays to the host; particle state remains on
 the selected backend.
 
-## Assembly
+<a id="files"></a>
 
-```cpp
-System system = System::builder()
-    .with_fluid(std::move(fluid))
-    .with_universe(std::move(universe))
-    .with_emitter(std::move(source), std::move(generator))
-    .with_solver(std::move(solver))
-    .with_collider(collider)
-    .with_sink(sink)
-    .with_codec(std::move(codec))
-    .with_dt(1.0e-3f)
-    .build();
+## Source files
 
-for (std::size_t step = 0; step < steps; ++step) {
-    system.update();
-}
-```
+| File | Role |
+|---|---|
+| [include/atlas/system/system.h](../../../include/atlas/system/system.h) | Driver API, pipeline phases, accessors, and `System::Builder` |
+| [src/atlas/system/system.cu](../../../src/atlas/system/system.cu) | Construction, state provisioning, the six pipeline phases, snapshots, and builder definitions |
+
+---
+
+[← Core C++ modules](../README.md) · [Contents](../../README.md) · [Fluid →](../fluid/fluid.md)

@@ -1,22 +1,15 @@
 # Unit
 
-A `Unit` is the world-space instance of a rigid body: a collision `Geometry`
-(expressed in a fixed local frame) coupled with its local-to-world pose (a
-`Sync`) and an optional first-order kinematic state (linear and angular velocity
-and acceleration). It is **not** a units-of-measurement type — it is the
-pose/kinematics object a collider leaf owns. `IsothermalCollider` holds one by
-value and drives it: `trace` ray-casts against its geometry, `surface_velocity`
-supplies the moving wall's speed at a hit, and `advance` steps its motion. Every
-accessor and the integrator are `__host__ __device__`, and the whole object is
-trivially copyable, so a `Unit` rides inside a `DeviceBuffer<Collider>` and is
-captured by value into device lambdas.
+A `Unit` places local [geometry](../geometry/geometry.md) in the world through a
+[Sync](../sync/sync.md) rigid pose. Sources, colliders, and sinks can attach
+their boundaries to a Unit. It supports static poses, velocity and acceleration,
+and prescribed angular oscillation about a pivot.
 
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/unit/unit.h` | `Unit` (pose + kinematics + owned `Geometry`) and its host-only `Unit::Builder` |
-| `src/atlas/unit/unit.cu` | `Unit::Builder` implementation: `with_*` setters, `validate`, `build`, `make_host_shared` |
+For a moving wall, `IsothermalCollider` calls `Unit::trace()` to find a hit,
+`surface_velocity()` to resolve reflection in the wall frame, and `update()`
+to advance the pose. A Unit is trivially copyable and can travel with a collider
+in a backend buffer. If its geometry contains a triangle-mesh view, the mesh
+owner must outlive every use of the Unit.
 
 ## State it carries
 
@@ -236,7 +229,7 @@ world-space copy of the geometry:
 Because motion only ever mutates `_sync` (through `move`/`rotate`) and never the
 geometry, advancing a unit leaves its local geometry unchanged, so **there is no
 world-space geometry cache on the `Unit` to invalidate** — this confirms the
-statement in [collider.md](../collider/collider.md) that "the local geometry is
+statement in [Collider](../collider/collider.md) that "the local geometry is
 unchanged so no cache invalidation is needed." (The *collider* leaf does cache a
 world-space `AABB`, but that is the collider's own broad-phase cache, refreshed
 in `IsothermalCollider::advance` after `_unit.update(dt)`; the `Unit` itself
@@ -319,9 +312,25 @@ supply a velocity alongside any acceleration (as the `with_acceleration` Doxygen
 note states). Canonicalization in the builder path therefore only ever fills the
 reverse direction (a velocity without an acceleration → zero acceleration).
 
-## Related documentation
+<a id="related-documentation"></a>
 
-- [geometry.md](../geometry/geometry.md) — the collision shape a `Unit` owns and
+## Related guides
+
+- [Intake example](../../../examples/interactive/02_intake/README.md) — configure a hinge, period, and initial phase for each moving wall.
+- [Geometry](../geometry/geometry.md) — the collision shape a `Unit` owns and
   traces against in its local frame.
 - [collider.md](../collider/collider.md) — how `IsothermalCollider` owns a `Unit`
   and calls `trace`, `surface_velocity`, and `update`/`advance`.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/unit/unit.h](../../../include/atlas/unit/unit.h) | `Unit` (pose + kinematics + owned `Geometry`) and its host-only `Unit::Builder` |
+| [src/atlas/unit/unit.cu](../../../src/atlas/unit/unit.cu) | `Unit::Builder` implementation: `with_*` setters, `validate`, `build`, `make_host_shared` |
+
+---
+
+[← Sync](../sync/sync.md) · [Contents](../../README.md) · [Source →](../source/source.md)

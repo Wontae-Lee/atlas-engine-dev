@@ -5,11 +5,9 @@ description: Implement, review, or document Atlas computational Core modules in 
 
 # Atlas Core work
 
-Apply the repository [bootstrap](../../SKILL.md) first. Use this skill for Core
-behavior, public headers, and their module documentation. Frontend command
-handling and example presentation belong to their respective layers.
-Apply the common [coding style](../atlas-coding-style/SKILL.md) before editing;
-this skill adds Core architecture and integration guidance.
+Use the [repository bootstrap](../../../AGENTS.md) for shared coding
+instructions. This guide covers Atlas public headers, compiled implementations
+and their module documentation.
 
 ## Locate the owner
 
@@ -30,31 +28,23 @@ as C++ in the native build.
 | Backend buffers and dispatch | `include/atlas/buffer/`, `memory/`, `parallel/`, `core/`, and their module documents |
 | Persistence | `include/atlas/serialization/`, `src/atlas/serialization/`, [serialization guide](../../../docs/atlas/serialization/serialization.md) |
 
-Paths in the table without links are repository-relative. Follow neighboring
-implementations for the affected family rather than applying one class layout
-to every module.
+Paths in the table without links are repository-relative.
 
-## Extend values and builders together
+## Core construction and motion
 
-The [VolumeSink header](../../../include/atlas/sink/volume_sink.h) and
-[implementation](../../../src/atlas/sink/volume_sink.cu) show the common split:
-small device-callable value operations in the header; host builder construction,
-validation, and ownership transfer in the `.cu`. The leaf declares its nested
-`Builder`, whose definition follows the leaf. Follow the existing annotations,
-private member naming, return-type placement, and Doxygen style in that family.
+The [VolumeSink header](../../../include/atlas/sink/volume_sink.h) declares
+the nested Builder and defines device-callable value operations. Its
+[implementation](../../../src/atlas/sink/volume_sink.cu) contains the host
+builder, validation and ownership transfer. `Unit` and `VolumeSink` consume
+their staged members in `build()`; `TriangleMesh::Builder` supports const builds.
+Place `ATLAS_NODISCARD` before execution-space and inline specifiers on
+device-callable headers, as checked by [the annotation tool](../../../tools/check_device_inline.py).
 
-When adding state, trace the complete path: member defaults, constructors,
-builder setters, `validate()`, `build()`, and any builder reset. Preserve optional
-state as optional when absence has behavior distinct from zero. A constructor
-must initialize the same state that `build()` passes. Builder consumption is
-class-specific: `Unit` and `VolumeSink` reset staged members, while other builders
-may support repeated const builds; retain the existing contract.
-
-Use [math constants and helpers](../../../include/atlas/math/constants.h),
-`Float3`, and existing `Sync`/`Unit` pose operations before introducing duplicate
-math. Existing motion state is float-based; do not add double intermediates and
-casts without a numerical reason. Keep domain validation on the host builder
-path, not inside device operations that cannot report exceptions.
+Keep Unit oscillation settings, including smoothing and elapsed phase, as
+optional members of `Unit` and its Builder. Initialize them through the value
+constructor. Keep motion state in float and expose pose operations alongside
+`Unit::move` and `Unit::rotate`. Use `Sync` for coordinate transforms and
+[Core constants](../../../include/atlas/math/constants.h) for angular conversion.
 
 ## Keep ownership distinct from device access
 

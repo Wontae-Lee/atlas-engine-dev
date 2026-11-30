@@ -1,26 +1,13 @@
 # Generator
 
-The generator module **fills the initial velocity and species** of freshly
-spawned particles. It is the emit-phase partner of the
-[source](../source/source.md): the source writes positions into a contiguous
-range of the fluid buffers, then the paired generator writes the velocity and
-species id for exactly those slots. Like the other emit/solve modules it follows
-the **tagged-union leaf** pattern — one concrete umbrella type wraps one of
-several self-contained leaf types and dispatches to it.
+A `Generator` initializes each new particle's velocity and species during
+emission. The paired [Source](../source/source.md) writes positions into a
+contiguous range of the fluid's buffers. The generator receives that range
+and samples values according to the selected distribution.
 
-## Files
+<a id="why-hostvariant-not-devicevariant"></a>
 
-| File | Role |
-|---|---|
-| `include/atlas/generator/generator.h` | `Generator` umbrella (`HostVariant`) + `ConceptGenerator` |
-| `include/atlas/generator/generator_type.h` | `enum class GeneratorType { uniform, jittering, maxwell_sigma, maxwell_boltzmann }` |
-| `include/atlas/generator/uniform_generator.h` | `UniformGenerator` leaf + `Builder` |
-| `include/atlas/generator/jittering_generator.h` | `JitteringGenerator` leaf + `Builder` |
-| `include/atlas/generator/maxwell_sigma_generator.h` | `MaxwellSigmaGenerator` leaf + `Builder` |
-| `include/atlas/generator/maxwell_boltzmann_generator.h` | `MaxwellBoltzmannGenerator` leaf + `Builder` |
-| `src/atlas/generator/*.cu` | leaf `Builder` + validation + the `generate` device kernel |
-
-## Why `HostVariant`, not `DeviceVariant`
+## Host dispatch and device sampling
 
 Every generator leaf **owns one or more `DeviceBuffer<float>` members** — the
 species selection weights (`_species_ratios`), the parallel species-id table
@@ -255,7 +242,9 @@ adds pairs, and the builder rejects a build where a source has no paired
 generator or either is null. Each `spawn`/`generate` launches its own device
 kernel; the host-side `HostVariant` dispatch is one visit per pair per step.
 
-## Adding a leaf
+<a id="adding-a-leaf"></a>
+
+## Adding a generator
 
 Mirrors the collider/source recipe, using `HostVariant` because the leaves own
 device buffers:
@@ -274,3 +263,21 @@ device buffers:
 
 Because the leaves own device buffers, `HostVariant` is the correct umbrella here
 (contrast `Collider`/`Sink`, whose trivially-copyable leaves use `DeviceVariant`).
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/generator/generator.h](../../../include/atlas/generator/generator.h) | `Generator` umbrella (`HostVariant`) + `ConceptGenerator` |
+| [include/atlas/generator/generator_type.h](../../../include/atlas/generator/generator_type.h) | `enum class GeneratorType { uniform, jittering, maxwell_sigma, maxwell_boltzmann }` |
+| [include/atlas/generator/uniform_generator.h](../../../include/atlas/generator/uniform_generator.h) | `UniformGenerator` leaf + `Builder` |
+| [include/atlas/generator/jittering_generator.h](../../../include/atlas/generator/jittering_generator.h) | `JitteringGenerator` leaf + `Builder` |
+| [include/atlas/generator/maxwell_sigma_generator.h](../../../include/atlas/generator/maxwell_sigma_generator.h) | `MaxwellSigmaGenerator` leaf + `Builder` |
+| [include/atlas/generator/maxwell_boltzmann_generator.h](../../../include/atlas/generator/maxwell_boltzmann_generator.h) | `MaxwellBoltzmannGenerator` leaf + `Builder` |
+| [src/atlas/generator/*.cu](../../../src/atlas/generator) | leaf `Builder` + validation + the `generate` device kernel |
+
+---
+
+[← Source](../source/source.md) · [Contents](../../README.md) · [Collider →](../collider/collider.md)

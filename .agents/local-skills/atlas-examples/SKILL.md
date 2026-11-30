@@ -5,18 +5,17 @@ description: Create or change Atlas simulation examples in examples/cpp, example
 
 # Atlas examples
 
-Follow the repository [bootstrap](../../SKILL.md) and
-[common coding style](../atlas-coding-style/SKILL.md). Read the selected example's
-source and README before adapting it. All three frontends use the coding style
-of `02_intake`; their construction APIs remain different. The
-[examples index](../../../examples/README.md) describes maintained cases and targets.
+Use the [repository bootstrap](../../../AGENTS.md) for the shared
+example-writing rules. In Atlas, the reference implementation for all three
+frontends is [02_intake](../../../examples/interactive/02_intake/main.cpp).
+Read the selected example's source and README alongside the
+[examples index](../../../examples/README.md).
 
 ## Choose the reference
 
 | Work | Read |
 |---|---|
 | Native Core construction and state access | [C++ template](../../../examples/cpp/00_template/main.cu), its [guide](../../../examples/cpp/00_template/README.md), and [cylinder](../../../examples/cpp/01_cylinder/main.cu) for boundary/solver assembly |
-| Coding style for every frontend's examples | [02_intake main.cpp](../../../examples/interactive/02_intake/main.cpp); its sequential structure and readable stage comments are the standard for C++, Interactive, and Python |
 | Interactive application lifecycle | [template guide](../../../examples/interactive/00_template/README.md) and `02_intake` for configuration loading, camera setup, and session commands |
 | Interactive configuration fields | [reference.jsonc](../../../examples/interactive/00_template/reference.jsonc) and the [Interactive guide](../../../docs/frontends/interactive.md); JSONC is reference material, not runtime JSON |
 | Python construction, engine selection, and arrays | [Python template](../../../examples/python/00_template/main.py), its [guide](../../../examples/python/00_template/README.md), and the [Python frontend guide](../../../docs/frontends/python.md) |
@@ -46,27 +45,9 @@ of `02_intake`; their construction APIs remain different. The
   CMake executable targets. Do not equate building `atlas_python` with installing
   the complete Python package.
 
-## Common example standard
-
-Use `02_intake`'s direct, sequential entry-point structure in every example:
-native `main()` for C++/Interactive and the script entry point for Python.
-Keep construction, execution, and shutdown visible in order. Avoid unnecessary
-helper layers, CLI option parsers, diagnostic/progress printing, and exception
-wrappers. Initialize values through constructors or the frontend's existing
-builders, and explain stages and non-obvious choices with readable comments
-above the related code. Retain necessary response/result checks.
-
-Existing C++ and Python examples still contain helper functions, step-count CLIs,
-and summary output. Those are legacy artifacts, not exceptions to the user's
-current style. When creating or changing a requested example, align the affected
-entry point and its documentation with this standard; do not use a narrow task
-as permission for an unrelated bulk rewrite.
-
-The common style does not merge frontend APIs. Native C++ still constructs Core
-objects with builders, Python uses its binding API, and Interactive loads the
-engine's JSON format. Do not introduce a Core JSON dependency to make the files
-look alike. The example conventions do not govern the JSONL service's CLI and
-error handling in `src/interactive/main.cpp`.
+The existing C++ and Python templates demonstrate their native construction
+APIs. They predate the shared example-writing rules. When changing their step
+arguments or output, update the corresponding README with the actual behavior.
 
 ## Interactive configuration and lifecycle
 

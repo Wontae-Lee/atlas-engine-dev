@@ -1,21 +1,14 @@
 # Sink
 
-The sink module decides whether a particle should be **removed** (despawned)
-because it reached or crossed a boundary `Unit`. Like the collider it is a
-tagged-union of self-contained leaves.
+A `Sink` decides which particles leave the simulation. A surface sink tests
+for contact, a volume sink tests containment, and a tracing sink tests the
+particle's path over the timestep. Each holds a [Unit](../unit/unit.md) that
+places its boundary in the world. During [removal](../system/system.md#remove),
+the System marks particles and the Fluid compacts the surviving population.
 
-## Files
+<a id="design"></a>
 
-| File | Role |
-|---|---|
-| `include/atlas/sink/sink.h` | `Sink` umbrella (`DeviceVariant`) + `ConceptSink` |
-| `include/atlas/sink/sink_type.h` | `enum class SinkType { surface, volume, tracing }` |
-| `include/atlas/sink/surface_sink.h` | `SurfaceSink` leaf + `Builder` |
-| `include/atlas/sink/volume_sink.h` | `VolumeSink` leaf + `Builder` |
-| `include/atlas/sink/tracing_sink.h` | `TracingSink` leaf + `Builder` |
-| `src/atlas/sink/*.cu` | leaf `Builder` implementations |
-
-## Design
+## Removal predicates
 
 `Sink` is a **`DeviceVariant`**; the leaves are trivially copyable, so
 `DeviceBuffer<Sink>` works and dispatch runs on the device.
@@ -59,8 +52,27 @@ validate finite, non-negative `tolerance`; tracing has no tolerance setting.
 The resulting `Sink` owns that Unit by value and can be copied into a backend
 buffer; its geometry queries use the current pose.
 
-## Adding a leaf
+<a id="adding-a-leaf"></a>
+
+## Adding a sink
 
 Same recipe as the collider: a trivially-copyable leaf satisfying `ConceptSink`,
 a `SinkType` value, a union member + `DeviceVariantCase`, and a
 `static_assert(ConceptSink<NewLeaf>)`.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/sink/sink.h](../../../include/atlas/sink/sink.h) | `Sink` umbrella (`DeviceVariant`) + `ConceptSink` |
+| [include/atlas/sink/sink_type.h](../../../include/atlas/sink/sink_type.h) | `enum class SinkType { surface, volume, tracing }` |
+| [include/atlas/sink/surface_sink.h](../../../include/atlas/sink/surface_sink.h) | `SurfaceSink` leaf + `Builder` |
+| [include/atlas/sink/volume_sink.h](../../../include/atlas/sink/volume_sink.h) | `VolumeSink` leaf + `Builder` |
+| [include/atlas/sink/tracing_sink.h](../../../include/atlas/sink/tracing_sink.h) | `TracingSink` leaf + `Builder` |
+| [src/atlas/sink/*.cu](../../../src/atlas/sink) | leaf `Builder` implementations |
+
+---
+
+[← Collider](../collider/collider.md) · [Contents](../../README.md) · [Searcher →](../searcher/searcher.md)

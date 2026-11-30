@@ -1,33 +1,14 @@
 # Spatial
 
-`spatial` holds the geometric primitives the engine uses to reason about *where*
-things are and *what a ray touches*: an axis-aligned bounding box, a ray plus its
-two hit-result structs, and two bounding-volume-hierarchy builders over a
-triangle soup. It is the acceleration layer under the geometry module — a
-`TriangleMesh` builds a BVH here and traverses it for ray-trace, closest-point,
-and winding-number queries, and the collision broad phase in `System::advect`
-uses the AABB slab test to cull colliders before the narrow phase.
+Rays and axis-aligned bounding boxes support two levels of collision queries.
+During [advection](../system/system.md#advect), a bounding-box test can rule
+out a collider before tracing its geometry. For a triangle mesh, a
+bounding-volume hierarchy (BVH) narrows ray, closest-point, and winding-number
+queries to the relevant parts of the mesh.
 
-Unlike the tagged-union leaf modules, `spatial` has no umbrella type. The BVH
-builders share a plain abstract base (`BVH`) and are selected by host code; the
-AABB and ray types are self-contained value types callable from host and device.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/spatial/axis_aligned_bounding_box.h` | `AABB` value type + `HitAABB`; free helpers `make_aabb`, `merge_aabb`, `aabb_distance_squared`, `transform_aabb` |
-| `include/atlas/spatial/ray.h` | `Ray` value type, `HitSurface`, `ray_plane_distance`, `RayF` alias |
-| `include/atlas/spatial/bounding_volume_hierarchy/node.h` | `BVHNode` — the flat-array POD node |
-| `include/atlas/spatial/bounding_volume_hierarchy/bvh.h` | `BVH` abstract base + `BvhView` alias, pointer aliases |
-| `include/atlas/spatial/bounding_volume_hierarchy/lbvh.h` | `LBVH` — Karras Morton-code linear BVH |
-| `include/atlas/spatial/bounding_volume_hierarchy/sah_bvh.h` | `SAHBVH` — binned surface-area-heuristic BVH + `Bin` |
-| `src/atlas/spatial/bounding_volume_hierarchy/lbvh.cu` | `LBVH` build, Morton codes, Karras range derivation, bottom-up refit |
-| `src/atlas/spatial/bounding_volume_hierarchy/sah_bvh.cu` | `SAHBVH` recursive build, binning, SAH cost, partition |
-
-The AABB and ray headers are inline (`ATLAS_ALL_DEVICE ATLAS_FORCE_INLINE`
-throughout); only the two builders carry `.cu` implementations, and both build
-entirely on the host and upload the result to the device.
+The ray and box types run on the host and device. Two host-side builders,
+`LBVH` and `SAHBVH`, implement the `BVH` interface and upload the resulting
+nodes for traversal.
 
 ## `AABB` — the axis-aligned bounding box
 
@@ -436,7 +417,9 @@ single-leaf root).
   evaluate more candidate split planes (finer, potentially better splits) at
   higher per-node cost; the tests confirm correctness holds across bin counts.
 
-## Why the shape is what it is
+<a id="why-the-shape-is-what-it-is"></a>
+
+## Building on the host and traversing on the device
 
 - **No umbrella, just a base class.** The two BVH builders are selected by host
   code and owned through a `BVHHostPtr`; there is nothing per-element to dispatch
@@ -456,7 +439,9 @@ single-leaf root).
   module. The build code is written free of cross-iteration dependencies (LBVH)
   or as a plain recursion (SAH) precisely at that host/device seam.
 
-## Extending
+<a id="extending"></a>
+
+## Adding a BVH builder
 
 - **Add a BVH strategy.** Subclass `BVH`, implement `build` (fill `h_nodes` /
   `h_indices`, upload to `d_*`, set `_root`) and `view` (strip device buffers to
@@ -475,3 +460,26 @@ single-leaf root).
   covered by the `spatial` tests and should stay that way.
 - **New code under `include/atlas/` / `src/atlas/` carries Doxygen** per the
   coding-style rules; keep this document in sync when the API changes.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/spatial/axis_aligned_bounding_box.h](../../../include/atlas/spatial/axis_aligned_bounding_box.h) | `AABB` value type + `HitAABB`; free helpers `make_aabb`, `merge_aabb`, `aabb_distance_squared`, `transform_aabb` |
+| [include/atlas/spatial/ray.h](../../../include/atlas/spatial/ray.h) | `Ray` value type, `HitSurface`, `ray_plane_distance`, `RayF` alias |
+| [include/atlas/spatial/bounding_volume_hierarchy/node.h](../../../include/atlas/spatial/bounding_volume_hierarchy/node.h) | `BVHNode` — the flat-array POD node |
+| [include/atlas/spatial/bounding_volume_hierarchy/bvh.h](../../../include/atlas/spatial/bounding_volume_hierarchy/bvh.h) | `BVH` abstract base + `BvhView` alias, pointer aliases |
+| [include/atlas/spatial/bounding_volume_hierarchy/lbvh.h](../../../include/atlas/spatial/bounding_volume_hierarchy/lbvh.h) | `LBVH` — Karras Morton-code linear BVH |
+| [include/atlas/spatial/bounding_volume_hierarchy/sah_bvh.h](../../../include/atlas/spatial/bounding_volume_hierarchy/sah_bvh.h) | `SAHBVH` — binned surface-area-heuristic BVH + `Bin` |
+| [src/atlas/spatial/bounding_volume_hierarchy/lbvh.cu](../../../src/atlas/spatial/bounding_volume_hierarchy/lbvh.cu) | `LBVH` build, Morton codes, Karras range derivation, bottom-up refit |
+| [src/atlas/spatial/bounding_volume_hierarchy/sah_bvh.cu](../../../src/atlas/spatial/bounding_volume_hierarchy/sah_bvh.cu) | `SAHBVH` recursive build, binning, SAH cost, partition |
+
+The AABB and ray headers are inline (`ATLAS_ALL_DEVICE ATLAS_FORCE_INLINE`
+throughout); only the two builders carry `.cu` implementations, and both build
+entirely on the host and upload the result to the device.
+
+---
+
+[← Math](../math/math.md) · [Contents](../../README.md) · [Container →](../container/container.md)

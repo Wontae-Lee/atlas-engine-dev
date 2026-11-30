@@ -1,30 +1,13 @@
 # Math
 
-`math` is the engine's set of small, header-only value types every other module
-builds geometry and physics on: the scalar constants and guards, the three
-3-vectors (`Bool3`, `Float3`, `Int3`), the `Float3x3` matrix, and the
-`Quaternion`. It has no umbrella and no dispatch — it is a flat bag of plain
-value types and free functions. Every type is trivially copyable and
-constexpr-constructible, and every operation is annotated `ATLAS_ALL_DEVICE`, so
-these values live inside a `DeviceBuffer<T>`, get captured by value into a device
-lambda, and compute identically on host and device. That is the whole reason the
-engine has its own vector/matrix/quaternion instead of pulling in a host-only
-library.
+Atlas uses `Float3` for positions and velocities, `Int3` for grid indices, and
+`Bool3` for componentwise comparisons. `Float3x3` and `Quaternion` represent
+linear transforms and rotations. These small value types are trivially copyable
+and support host and device code. Shared constants and scalar guards use the
+same execution-space annotations.
 
-Include `<atlas/math/math.h>` to get the entire set; each header below is also
-independently includable and pulls only what it needs.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/math/math.h` | Umbrella that aggregates all headers below; adds nothing of its own. |
-| `include/atlas/math/constants.h` | Scalar constants (`pi`, `eps`, `far`, `inf`, physical constants) and the scalar guards `isfinite`, `sqrt_nonnegative`, `solve_quadratic`. |
-| `include/atlas/math/vector/bool3.h` | `Bool3` aggregate + reductions (`all`, `any`, `none`) and logical operators. |
-| `include/atlas/math/vector/float3.h` | `Float3`, the core 3-D value, plus all vector arithmetic, geometry, and framing free functions. |
-| `include/atlas/math/vector/int3.h` | `Int3`, the grid-index vector, plus its operators and the `Float3` conversions. |
-| `include/atlas/math/matrix/float3x3.h` | `Float3x3` (row-major 3x3), linear algebra, and the `rotate*` transform helpers. |
-| `include/atlas/math/quaternion.h` | `Quaternion` (w, x, y, z) for rotations, with matrix/Euler/axis-angle conversion and interpolation. |
+Include `<atlas/math/math.h>` for the full set, or include an individual header
+when only one type or group of functions is needed.
 
 ## The vector types
 
@@ -88,7 +71,9 @@ conversions bridge to `Float3`:
   `static_cast<int>`, which is *not* `floor`: `-1.9f` becomes `-1`, not `-2`.
   Callers mapping negative positions to grid cells must account for that.
 
-### `Bool3` and the comparison trap
+<a id="bool3-and-the-comparison-trap"></a>
+
+### Componentwise comparison with `Bool3`
 
 `Bool3` is a bare three-`bool` aggregate (no constructors, brace-initializable on
 host or device). The important thing to internalize: **the relational operators on
@@ -268,7 +253,9 @@ samplers in `sampling` reconstruct their sampled directions through
 `spherical_direction`, which is why its axis-framing and its `sqrt_nonnegative`
 guard matter for correctness across those modules.
 
-## Why the shape is what it is
+<a id="why-the-shape-is-what-it-is"></a>
+
+## Value representation and floating-point arithmetic
 
 - **Plain value types, no umbrella.** Unlike the tagged-union modules (collider,
   source, …), math has nothing to dispatch on. Each type is a concrete, standard-
@@ -288,3 +275,21 @@ guard matter for correctness across those modules.
 - **`fma` throughout.** `dot`, `length_squared`, the matrix multiply, and the
   quaternion product all accumulate with `std::fma` to fuse the multiply-adds and
   limit rounding error.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/math/math.h](../../../include/atlas/math/math.h) | Umbrella that aggregates all headers below; adds nothing of its own. |
+| [include/atlas/math/constants.h](../../../include/atlas/math/constants.h) | Scalar constants (`pi`, `eps`, `far`, `inf`, physical constants) and the scalar guards `isfinite`, `sqrt_nonnegative`, `solve_quadratic`. |
+| [include/atlas/math/vector/bool3.h](../../../include/atlas/math/vector/bool3.h) | `Bool3` aggregate + reductions (`all`, `any`, `none`) and logical operators. |
+| [include/atlas/math/vector/float3.h](../../../include/atlas/math/vector/float3.h) | `Float3`, the core 3-D value, plus all vector arithmetic, geometry, and framing free functions. |
+| [include/atlas/math/vector/int3.h](../../../include/atlas/math/vector/int3.h) | `Int3`, the grid-index vector, plus its operators and the `Float3` conversions. |
+| [include/atlas/math/matrix/float3x3.h](../../../include/atlas/math/matrix/float3x3.h) | `Float3x3` (row-major 3x3), linear algebra, and the `rotate*` transform helpers. |
+| [include/atlas/math/quaternion.h](../../../include/atlas/math/quaternion.h) | `Quaternion` (w, x, y, z) for rotations, with matrix/Euler/axis-angle conversion and interpolation. |
+
+---
+
+[← Core](../core/core.md) · [Contents](../../README.md) · [Spatial →](../spatial/spatial.md)

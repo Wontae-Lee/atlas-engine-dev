@@ -1,32 +1,17 @@
 # Searcher
 
-The searcher module is the engine's **spatial index**: it buckets fluid
-particles into a uniform grid so that a DSMC solver can iterate the particles of
-one cell without scanning the whole population. `SpatialHashingSearcher` runs a
-standard sort-based spatial hash on the device and hands out a
-trivially-copyable `SpatialHashingSearcherView` — four raw device pointers — that
-a `__host__ __device__` lambda captures by value to answer neighbour queries on
-the GPU.
+`SpatialHashingSearcher` groups particles by cell so a solver can visit a cell's
+occupants without scanning the population. `System::search()` calls `classify()`
+with the particle positions and the [Universe](../universe/universe.md)'s
+per-cell count field. A search key uses the same linear index as a Universe cell.
 
-It is the *search* phase of the step pipeline. `System::search()` calls
-`classify()` once per step with the fluid positions and the universe's per-cell
-particle-count field; `System::solve()` then gathers the `view()` once and passes
-it to every solver. The grid the searcher indexes is the same one the
-[`Universe`](../universe/universe.md) defines, so a searcher cell's linear key is
-exactly the universe cell index, and the [`DsmcSolver`](../solver/solver.md)
-reads `cell_start`/`cell_end`/`sorted_index` directly by cell.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/searcher/spatial_hashing_searcher.h` | `SpatialHashingSearcher` (grid + classify pipeline) and its fluent `Builder` |
-| `include/atlas/searcher/spatial_hashing_searcher_view.h` | `SpatialHashingSearcherView` — the trivially-copyable, device-capturable pointer bundle |
-| `src/atlas/searcher/spatial_hashing_searcher.cu` | Constructors, the four device passes, `reset`, `view`, and the `Builder` |
+During the solve phase, the System passes a `SpatialHashingSearcherView` to
+each solver. This trivially copyable view borrows the index arrays. The
+[DSMC solver](../solver/solver.md) uses them to find each cell's particles.
 
 ## The uniform grid
 
-A searcher is a cubic uniform grid described by five host-side fields:
+A searcher is a cubic uniform grid with the following state:
 
 | Field | Meaning |
 |---|---|
@@ -57,6 +42,14 @@ throws `std::invalid_argument` if `cell_size <= 0` or any grid axis is `< 1`, th
 constructs the searcher (allocating its per-cell arrays). `make_host_shared()`
 does the same and wraps the result in a `host_shared_ptr` — the form
 `System` holds (`SpatialHashingSearcherHostPtr`).
+
+<a id="recently-fixed"></a>
+
+### Default grid
+
+Both constructors call `reset()` to size the cell ranges and initialize their
+entries to the empty sentinel (`-1`). A default-constructed searcher represents
+one empty cell and can provide a view of that cell before the first classification.
 
 ### The cell-index convention
 
@@ -201,30 +194,21 @@ but nothing deletes copy. In practice the `System` holds it through a
 into device kernels only through the pointer-bundle `view()`, never by copying the
 object into a kernel.
 
-## Deliberately absent
+<a id="deliberately-absent"></a>
 
-- **No neighbour-query method on the searcher.** The searcher only *builds* the
-  index; the query loop lives at the call site (the test helper, the DSMC
-  solver). This mirrors the collider, where the per-particle loop lives outside
-  the leaf.
-- **No host-side classification path.** Every step is a device pass; there is no
-  CPU fallback beyond what the backend split in `parallel`/`scan` already
-  provides.
-- **`SpatialHashingSearcherDevicePtr`** (`device_shared_ptr` alias) is defined for
-  symmetry with other modules but, like the other `*DevicePtr` aliases, has no
-  producer — the searcher is always held as a `host_shared_ptr` and reaches the
-  device through `view()` (see [`memory`](../memory/memory.md)).
+<a id="not-implemented"></a>
 
-## Not implemented
+## Query ownership
 
-Nothing in the classify pipeline is stubbed or unreachable — all four passes run
-on every `classify()` with usable input, and both per-cell arrays and both sorted
-arrays are consumed by the DSMC solver and the tests. The only unused surface is
-the `SpatialHashingSearcherDevicePtr` alias noted above (an extension point for a
-device-capturable owner that no module has adopted, matching the `memory` module's
-`*DevicePtr` story).
+The searcher builds the index with backend-parallel passes. The calling solver
+chooses which cells to query and iterates their particle ranges. `System` holds
+the searcher through `SpatialHashingSearcherHostPtr`. Kernels borrow its arrays
+through `view()`. Although the header declares `SpatialHashingSearcherDevicePtr`,
+the System never needs to copy the owning searcher to a kernel.
 
-## Extending
+<a id="extending"></a>
+
+## Adding an index or grid parameter
 
 - **A different index structure** (e.g. a hierarchical grid) would keep the same
   public shape: a host object that owns `DeviceBuffer`s, a `classify()` that fills
@@ -238,13 +222,16 @@ device-capturable owner that no module has adopted, matching the `memory` module
   are not a general API. Callers should use `classify()`, and read results through
   `view()`.
 
-## Recently fixed
+<a id="files"></a>
 
-The default constructor now calls `reset()`, exactly as the explicit constructor
-does, so `cell_start`/`cell_end` are sized to `cell_count()` and filled with the
-`-1` sentinel. It was previously `= default`, which left the grid reporting one
-cell (`cell_count() == 1`) while backing **no** storage — a consumer that read
-`cell_count()` entries from `cell_start()` would have run off the end of an empty
-buffer. The `DefaultConstructionBacksTheCellsItReports` test now guards this.
-</content>
-</invoke>
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/searcher/spatial_hashing_searcher.h](../../../include/atlas/searcher/spatial_hashing_searcher.h) | `SpatialHashingSearcher` (grid + classify pipeline) and its fluent `Builder` |
+| [include/atlas/searcher/spatial_hashing_searcher_view.h](../../../include/atlas/searcher/spatial_hashing_searcher_view.h) | `SpatialHashingSearcherView` — the trivially-copyable, device-capturable pointer bundle |
+| [src/atlas/searcher/spatial_hashing_searcher.cu](../../../src/atlas/searcher/spatial_hashing_searcher.cu) | Constructors, the four device passes, `reset`, `view`, and the `Builder` |
+
+---
+
+[← Sink](../sink/sink.md) · [Contents](../../README.md) · [Codec →](../codec/codec.md)

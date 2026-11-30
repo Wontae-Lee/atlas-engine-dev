@@ -1,34 +1,13 @@
 # Solver
 
-A solver advances one **particle-interaction physics** over the fluid, in place,
-once per `System` step. Today there is exactly one: `DsmcSolver`, the Direct
-Simulation Monte Carlo collision solver. Unlike the engine's trivially-copyable
-leaves (`Collider`, `Material`, `DsmcKernel`), a solver is heavyweight — it owns
-device scratch buffers — so the umbrella `Solver` is **not** a tagged union: it
-is an abstract base with virtual dispatch, and the `System` holds a list of
-`SolverHostPtr` and calls `solve` on each. `SolverType` is a runtime tag so a
-caller can recover the concrete kind without RTTI.
+`System::solve()` calls each configured solver in insertion order. The current
+implementation, `DsmcSolver`, handles particle collisions through Direct
+Simulation Monte Carlo (DSMC). Each cell's allocated solver index determines
+which solver processes it. See [Codec](../codec/codec.md) for cell selection.
 
-The DSMC collision *models* — the cross section and the scattering law — do
-follow the tagged-union leaf pattern, one level down: `DsmcKernel` is a
-`DeviceVariant` over three stateless kernel leaves (`HardSphereKernel`,
-`VariableHardSphereKernel`, `VariableSoftSphereKernel`), captured by value into
-the collision device lambda.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/solver/solver.h` | `Solver` abstract base (`type` + `solve`), `SolverHostPtr` / `SolverDevicePtr` |
-| `include/atlas/solver/solver_type.h` | `enum class SolverType : int { dsmc }` |
-| `include/atlas/solver/dsmc/dsmc_solver.h` | `DsmcSolver` leaf + nested `Builder`, `DsmcSolverHostPtr` |
-| `src/atlas/solver/dsmc/dsmc_solver.cu` | The NTC scheme: the two `solve` passes + `flatten_candidates` |
-| `include/atlas/solver/dsmc/kernel/dsmc_kernel.h` | `ConceptDsmcKernel`, the `DsmcKernel` umbrella (`DeviceVariant`), visitors, `DsmcKernelVariant` |
-| `include/atlas/solver/dsmc/kernel/dsmc_kernel_type.h` | `enum class DsmcKernelType : int { hard_sphere, variable_hard_sphere, variable_soft_sphere }` |
-| `include/atlas/solver/dsmc/kernel/dsmc_scatter.h` | `dsmc_scatter` — the shared centre-of-mass elastic scatter (engine-driven) |
-| `include/atlas/solver/dsmc/kernel/hard_sphere_kernel.h` | `HardSphereKernel` leaf — `pi d^2`, speed-independent, isotropic |
-| `include/atlas/solver/dsmc/kernel/variable_hard_sphere_kernel.h` | `VariableHardSphereKernel` leaf — VHS cross section, isotropic |
-| `include/atlas/solver/dsmc/kernel/variable_soft_sphere_kernel.h` | `VariableSoftSphereKernel` leaf — VHS cross section, anisotropic (VSS) |
+A solver owns its scratch buffers and exposes a virtual `solve` operation on
+the host. Inside the collision loop, `DsmcKernel` dispatches by value to the
+hard-sphere, variable-hard-sphere, or variable-soft-sphere model.
 
 ## `Solver` and `SolverType`
 
@@ -46,7 +25,7 @@ public:
 using SolverHostPtr = atlas::host_shared_ptr<Solver>;
 ```
 
-- **`type()`** returns the `SolverType` enumerator (only `dsmc` today), so the
+- **`type()`** returns the `SolverType` enumerator (`dsmc`), so the
   System can branch on the dynamic kind without RTTI. The underlying type is
   fixed to `int` so the tag round-trips through serialization and device-side
   comparison.
@@ -214,9 +193,8 @@ where `collision_seed = _collision_seed++` is fixed for the whole step and
 `DSMC_CELL_STREAM_MULTIPLIER` (a golden-ratio odd constant) gives each cell a
 well-separated stream so neighbouring cells never draw correlated partners. The
 partner, acceptance, and scatter draws all derive from this same `stream` base,
-each with its own salt. See `docs/atlas/random/random.md` and
-`docs/atlas/sampling/sampling.md` for the seed constants and the hashed-draw
-helpers this consumes.
+each with its own salt. See the [seed constants](../random/random.md) and [sampling functions](../sampling/sampling.md)
+for the definitions of the salts and hashed draws.
 
 ## The kernels
 
@@ -319,37 +297,25 @@ velocity are all preserved). The physics:
 scattering parameter, or the relative speed is non-positive; a degenerate pair has
 no well-defined scatter direction.
 
-### The engine, and why it replaced a hash
+<a id="the-engine-and-why-it-replaced-a-hash"></a>
 
-The two uniforms `u1`, `u2` are drawn from the trailing
-`atlas::default_random_engine& engine` via `uniform_real_distribution<float>`, so a
-successful scatter **advances the engine exactly twice** (the "consumes exactly
-two variates" and "no-op leaves the engine untouched" behaviours are both tested).
+### Scatter random stream
 
-The engine is a recent, deliberate change. The previous implementation keyed a
-low-quality sine hash on the pair's **own velocities**, which made `cos(chi)` a
-*deterministic function of the pre-collision state* — two particles meeting at the
-same relative velocity always deflected identically — and inherited the sine hash's
-sensitivity to input magnitude. Sourcing the variates from a seeded stream instead
-makes the angular law independent of the collision's velocities (a test scatters a
-slow and a fast pair under the same seed and asserts equal deflection cosines).
+A successful scatter uses two draws from the caller's `default_random_engine`
+through `uniform_real_distribution<float>`. A degenerate pair consumes neither
+draw. Because the angle comes from a seeded stream, scaling a pair's relative
+speed leaves the sampled deflection cosine unchanged for a given seed.
 
-The solver seeds that engine per collision in
-**`make_scatter_engine(cell, stream)`**: it folds `DSMC_COLLISION_SCATTER_SALT`
-into the collision's `(cell, stream)` through `shuffle_key` (the SplitMix64
-finalizer), then folds the 64-bit key down to 32 bits (`key ^ (key >> 32)`) because
-the engine's state is 32-bit. The SplitMix64 mix matters: seeding an LCG with merely
-*adjacent* values (as `(cell, collision)` are) would emit correlated first draws,
-so the key must be avalanched first. `default_random_engine::seed` maps a
-zero-congruent fold onto its default seed, so no guard is needed.
+For each collision, `make_scatter_engine(cell, stream)` combines the cell index,
+stream, and `DSMC_COLLISION_SCATTER_SALT` through `shuffle_key`. The SplitMix64
+finalizer mixes nearby indices before `key ^ (key >> 32)` folds the 64-bit result
+into the engine's 32-bit seed. The engine maps a zero-congruent seed to its
+default. Replaying the same cell and stream reproduces the two angular draws.
+Collision acceptance uses a separate indexed draw with its own salt.
 
-**Reproducibility now comes from the seed, not from a hash of physical state.** A
-replay of the same step reproduces the same scatter (seeded identically), while the
-angle is decoupled from the pair's velocities. Note the contrast with the NTC
-**acceptance** draw, which is *still* a hashed `(index, seed)` draw — being keyed on
-indices rather than physical state, it never had this bias.
+<a id="adding-a-kernel-leaf"></a>
 
-## Adding a kernel leaf
+## Adding a collision kernel
 
 Mirrors the collider/material checklist:
 
@@ -369,3 +335,24 @@ would become ill-formed, and it could no longer be captured by value into the
 collision device lambda. This is exactly why the RNG engine is passed by reference
 rather than owned. (Contrast `Solver` itself, which owns `DeviceBuffer`s and is
 therefore a virtual-dispatch base, not a `DeviceVariant`.)
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/solver/solver.h](../../../include/atlas/solver/solver.h) | `Solver` abstract base (`type` + `solve`), `SolverHostPtr` / `SolverDevicePtr` |
+| [include/atlas/solver/solver_type.h](../../../include/atlas/solver/solver_type.h) | `enum class SolverType : int { dsmc }` |
+| [include/atlas/solver/dsmc/dsmc_solver.h](../../../include/atlas/solver/dsmc/dsmc_solver.h) | `DsmcSolver` leaf + nested `Builder`, `DsmcSolverHostPtr` |
+| [src/atlas/solver/dsmc/dsmc_solver.cu](../../../src/atlas/solver/dsmc/dsmc_solver.cu) | The NTC scheme: the two `solve` passes + `flatten_candidates` |
+| [include/atlas/solver/dsmc/kernel/dsmc_kernel.h](../../../include/atlas/solver/dsmc/kernel/dsmc_kernel.h) | `ConceptDsmcKernel`, the `DsmcKernel` umbrella (`DeviceVariant`), visitors, `DsmcKernelVariant` |
+| [include/atlas/solver/dsmc/kernel/dsmc_kernel_type.h](../../../include/atlas/solver/dsmc/kernel/dsmc_kernel_type.h) | `enum class DsmcKernelType : int { hard_sphere, variable_hard_sphere, variable_soft_sphere }` |
+| [include/atlas/solver/dsmc/kernel/dsmc_scatter.h](../../../include/atlas/solver/dsmc/kernel/dsmc_scatter.h) | `dsmc_scatter` — the shared centre-of-mass elastic scatter (engine-driven) |
+| [include/atlas/solver/dsmc/kernel/hard_sphere_kernel.h](../../../include/atlas/solver/dsmc/kernel/hard_sphere_kernel.h) | `HardSphereKernel` leaf — `pi d^2`, speed-independent, isotropic |
+| [include/atlas/solver/dsmc/kernel/variable_hard_sphere_kernel.h](../../../include/atlas/solver/dsmc/kernel/variable_hard_sphere_kernel.h) | `VariableHardSphereKernel` leaf — VHS cross section, isotropic |
+| [include/atlas/solver/dsmc/kernel/variable_soft_sphere_kernel.h](../../../include/atlas/solver/dsmc/kernel/variable_soft_sphere_kernel.h) | `VariableSoftSphereKernel` leaf — VHS cross section, anisotropic (VSS) |
+
+---
+
+[← Codec](../codec/codec.md) · [Contents](../../README.md) · [Random →](../random/random.md)

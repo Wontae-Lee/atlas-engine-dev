@@ -173,15 +173,8 @@ documents configuration, commands, rendering, and backend state transfer.
 
 ## Documentation
 
+- [Atlas Engine handbook and table of contents](docs/README.md)
 - [Examples and writing a new simulation](examples/README.md)
-- [Python binding](docs/frontends/python.md)
-- [Interactive execution and rendering](docs/frontends/interactive.md)
-- [Docker images](docs/operations/docker.md)
-- [Core architecture](docs/architecture/overview.md)
-- [Core modules](docs/atlas/)
-- [Build and contributor documentation](docs/README.md)
-- [CI behavior](docs/operations/ci.md)
-- [Release operations](docs/operations/releases.md)
 
 ## Citation and license
 

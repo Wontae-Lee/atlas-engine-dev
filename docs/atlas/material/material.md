@@ -1,35 +1,15 @@
 # Material
 
-The material module describes the physical constants of a species and owns the
-per-species table the solvers read on the device. `Material` is a tagged union
-(one leaf per `MaterialType`); `MaterialDictionary` owns a
-`DeviceBuffer<Material>` indexed by species id. It is not a step in
-`System::update()` — it is reference data attached to a `Fluid`
-(`Fluid::materials()` → `MaterialDictionaryHostPtr`) and consulted during the
-**solve** phase (the DSMC kernels read collision parameters) and once at
-**generate** time (`MaxwellBoltzmannGenerator` caches per-species mass).
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/material/material_type.h` | `enum class MaterialType : int { molecule, atom, ion, neutron, solid }` — the discriminant |
-| `include/atlas/material/molecule.h` | `Molecule` leaf — eight `float`s (polyatomic) |
-| `include/atlas/material/atom.h` | `Atom` leaf — same eight fields (monatomic) |
-| `include/atlas/material/ion.h` | `Ion` leaf — same eight fields (charged; charge not modelled) |
-| `include/atlas/material/neutron.h` | `Neutron` leaf — same eight fields (neutral nuclear) |
-| `include/atlas/material/solid.h` | `Solid` leaf — mass only; all other getters return `1.0f` |
-| `include/atlas/material/material.h` | `ConceptMaterial`, the `Material` umbrella (`DeviceVariant`), the eight visitor functors, `MaterialVariant` |
-| `include/atlas/material/material_dictionary.h` | `MaterialDictionary` (owns `DeviceBuffer<Material>`) + nested `Builder` |
-| `src/atlas/material/material_dictionary.cu` | `MaterialDictionary` / `Builder` out-of-line definitions |
+A particle's species ID indexes a `Material` in the dictionary attached to its
+[Fluid](../fluid/fluid.md). `MaterialDictionary` owns a `DeviceBuffer<Material>`.
+DSMC kernels read the two partners' mass and scattering properties from this
+table. The Maxwell–Boltzmann generator also uses it to obtain species masses.
 
 ## The leaves
 
-Four of the five leaves — `Molecule`, `Atom`, `Ion`, `Neutron` — are
-**byte-for-byte identical**: eight `float`s with the same constructor and eight
-getters. They are kept as distinct types purely so per-species physics can
-diverge later; today only `Solid` diverges. Each holds nothing but `float`s, so
-each is trivially copyable and can be captured by value into a device lambda.
+`Molecule`, `Atom`, `Ion`, and `Neutron` are distinct types with the same eight
+`float` fields, constructor arguments, and getters. `Solid` stores only mass.
+All five leaves are trivially copyable and can be captured by value in a kernel.
 
 ```cpp
 Molecule(float mass,                    // kg
@@ -48,7 +28,7 @@ and `_scattering_parameter` carry in-class defaults `0.5f` / `1.0f` so a
 default-constructed leaf is a hard sphere rather than a degenerate one.
 
 `Solid` is the wall/boundary species. It stores only `mass()` and returns a
-constant `1.0f` from every other getter (see **Deliberately absent**).
+constant `1.0f` from every other getter.
 
 ## `ConceptMaterial` and the umbrella
 
@@ -111,7 +91,7 @@ Which getters actually feed physics (all reads are in the DSMC kernels under
 | `reference_diameter` | `hard_sphere_kernel.h`, `variable_hard_sphere_kernel.h` |
 | `reference_temperature`, `viscosity_index` | `variable_hard_sphere_kernel.h` |
 | `scattering_parameter` | `variable_soft_sphere_kernel.h` |
-| `translational/rotational/vibrational_energy` | **nothing** (see Not implemented) |
+| `translational/rotational/vibrational_energy` | Snapshot serialization |
 
 ## `MaterialDictionary`
 
@@ -137,38 +117,27 @@ auto dictionary = MaterialDictionary::builder()
 refuses to solve (`DsmcSolver::solve` logs and returns).
 `MaxwellBoltzmannGenerator` resolves per-species mass through the same handle.
 
-## Deliberately absent
+<a id="deliberately-absent"></a>
 
-- **`Solid`'s non-mass getters return `1.0f`.** A wall never flows, collides as
-  a gas particle, or carries internal energy, so `Solid` stores only `mass`.
-  `1.0f` (not `0.0f`) is chosen because the VHS/VSS math divides by and takes
-  powers of these values; a nonzero finite placeholder keeps any accidental use
-  well-defined instead of producing NaN/Inf. The stub must be `noexcept` and
-  `__host__ __device__` — throwing or returning a sentinel is not an option on
-  the device — so a `Solid` reads as junk-but-finite rather than erroring. It is
-  not expected to be picked as a collision partner.
-- **Charge, nuclear state, per-mode structure are not modelled.** `Ion` stores
-  no field coupling and `Neutron` no nuclear data; both are eight plain `float`s
-  like `Molecule`. Consistent with the engine's large-domain / low-detail aim.
-- **No `std::optional` properties.** Every field is an always-present `float`
-  supplied at construction, so leaves stay trivially copyable for the device.
+<a id="current-limits-and-unused-declarations"></a>
 
-## Current limits and unused declarations
+## Material properties used by the solver
 
-The following surfaces are available in the API but have narrower behavior
-than their names might suggest. They are not separate physics implementations.
+The DSMC kernels use the partners' mass and scattering properties. The snapshot
+writer also preserves translational, rotational, and vibrational energy properties.
+Collisions do not update those three material constants.
 
-| What | Where | Evidence | Verdict |
-|---|---|---|---|
-| The three internal-energy fields `translational_energy` / `rotational_energy` / `vibrational_energy` on **every** leaf | `molecule.h:150-154` etc.; accessors `material.h:145-160` | Stored, exposed, and round-tripped through `protobuf_snapshot.cpp:210-238`, but **no DSMC kernel or solver ever reads them** — the only `.*_energy()` reads in the whole tree are the serialization getters. | Accepted but ignored — reserved for future collision-energy physics; carried and serialized, never consumed. |
-| `Ion` and `Neutron` leaves | `ion.h`, `neutron.h`; union members `material.h:79,81` | Available through Core construction and Interactive material configuration as well as deserialization. Their current collision behavior follows the common material property interface. | These types can be stored and round-tripped; they do not add a separate charged-particle or neutron solver. |
-| `MaterialDictionaryDevicePtr` alias | `material_dictionary.h:186` | Zero references anywhere outside its own declaration; only `MaterialDictionaryHostPtr` is used (by `Fluid` and serialization). | Dead / provided for symmetry with the host handle. |
+`Solid` stores mass and returns `1.0f` for its other getters. These finite,
+nonzero placeholders satisfy the common device interface. A solid represents a
+boundary. Use gas species when assigning materials to collision partners.
 
-`Atom` is also available to Core and Interactive callers and is used in DSMC
-kernel tests. The `with_materials` batch appender and `make_host_shared` are
-exercised by serialization restore and generator tests respectively.
+`Ion` and `Neutron` expose the same scalar properties as `Molecule`. Core and
+Interactive can instantiate both through the shared interface. Electromagnetic
+interactions and nuclear reactions would require additional state and physics.
 
-## Extending
+<a id="extending"></a>
+
+## Adding a material type or property
 
 - **New leaf type.** Add a `MaterialType` enumerator, a leaf header satisfying
   `ConceptMaterial`, a union member in `Material`, and a `DeviceVariantCase` in
@@ -185,3 +154,23 @@ exercised by serialization restore and generator tests respectively.
 - **Divergent physics for `Ion`/`Neutron`.** Give the leaf its own fields and
   getter bodies; no umbrella change is needed as long as it still satisfies
   `ConceptMaterial`.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/material/material_type.h](../../../include/atlas/material/material_type.h) | `enum class MaterialType : int { molecule, atom, ion, neutron, solid }` — the discriminant |
+| [include/atlas/material/molecule.h](../../../include/atlas/material/molecule.h) | `Molecule` leaf — eight `float`s (polyatomic) |
+| [include/atlas/material/atom.h](../../../include/atlas/material/atom.h) | `Atom` leaf — same eight fields (monatomic) |
+| [include/atlas/material/ion.h](../../../include/atlas/material/ion.h) | `Ion` leaf — same eight fields (charged; charge not modelled) |
+| [include/atlas/material/neutron.h](../../../include/atlas/material/neutron.h) | `Neutron` leaf — same eight fields (neutral nuclear) |
+| [include/atlas/material/solid.h](../../../include/atlas/material/solid.h) | `Solid` leaf — mass only; all other getters return `1.0f` |
+| [include/atlas/material/material.h](../../../include/atlas/material/material.h) | `ConceptMaterial`, the `Material` umbrella (`DeviceVariant`), the eight visitor functors, `MaterialVariant` |
+| [include/atlas/material/material_dictionary.h](../../../include/atlas/material/material_dictionary.h) | `MaterialDictionary` (owns `DeviceBuffer<Material>`) + nested `Builder` |
+| [src/atlas/material/material_dictionary.cu](../../../src/atlas/material/material_dictionary.cu) | `MaterialDictionary` / `Builder` out-of-line definitions |
+
+---
+
+[← Universe](../universe/universe.md) · [Contents](../../README.md) · [Geometry →](../geometry/geometry.md)

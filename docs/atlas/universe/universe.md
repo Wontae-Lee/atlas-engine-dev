@@ -1,22 +1,13 @@
 # Universe
 
-The universe module is the engine's **Eulerian background grid**: a uniform,
-axis-aligned lattice of cubic cells covering the simulation domain, plus an
-open-ended set of per-cell field arrays. It is the fixed-grid counterpart to the
-Lagrangian particle set in the [fluid module](../fluid/fluid.md). The `Universe`
-defines the cell geometry and owns the per-cell fields (temperature, DSMC
-counters, forces, ...); solvers reach the field data on the device through a
-trivially-copyable *view* of raw device pointers (`UniverseDsmcView`).
+`Universe` defines the background grid and owns the fields associated with its
+cells. The grid is a uniform, axis-aligned lattice of cubes. A cell index
+identifies the same location in each field, including temperature, particle
+count, and DSMC collision statistics.
 
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/universe/universe.h` | `Universe` (grid + fields) + `Universe::Builder`; `UniverseStateStore = TypeStore<UniverseState>`; `UniverseHostPtr` |
-| `include/atlas/universe/universe_state.h` | `UniverseState` base + the eleven per-cell field leaves |
-| `include/atlas/universe/universe_view.h` | `UniverseDsmcView` — device-capturable snapshot for the DSMC collision kernel |
-| `src/atlas/universe/universe.cu` | `Universe` / `Builder` definitions, including the grid-size derivation |
-| `src/atlas/universe/universe_state.cu` | The leaf constructors and `size` / `reset` overrides |
+Solvers access these arrays through `UniverseDsmcView`, a trivially copyable
+set of borrowed pointers. The [Fluid](../fluid/fluid.md) stores the particles
+that move through the grid.
 
 ## The grid
 
@@ -175,10 +166,28 @@ or reallocated (e.g. `System` resizing a field in `ensure_universe_state` when t
 cell count changed), so a gathered view must be re-gathered after any such
 operation.
 
-## See also
+<a id="see-also"></a>
 
-- [fluid](../fluid/fluid.md) — the per-particle columns the same solvers read
+## Related guides
+
+- [Fluid](../fluid/fluid.md) — the per-particle columns the same solvers read
   alongside these grid fields.
-- [buffer](../buffer/buffer.md) — the `DeviceBuffer<T>` owning container every
+- [Buffer](../buffer/buffer.md) — the `DeviceBuffer<T>` owning container every
   field is built on.
-- [solver](../solver/solver.md) — the DSMC solver that consumes `UniverseDsmcView`.
+- [Solver](../solver/solver.md) — the DSMC solver that consumes `UniverseDsmcView`.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/universe/universe.h](../../../include/atlas/universe/universe.h) | `Universe` (grid + fields) + `Universe::Builder`; `UniverseStateStore = TypeStore<UniverseState>`; `UniverseHostPtr` |
+| [include/atlas/universe/universe_state.h](../../../include/atlas/universe/universe_state.h) | `UniverseState` base + the eleven per-cell field leaves |
+| [include/atlas/universe/universe_view.h](../../../include/atlas/universe/universe_view.h) | `UniverseDsmcView` — device-capturable snapshot for the DSMC collision kernel |
+| [src/atlas/universe/universe.cu](../../../src/atlas/universe/universe.cu) | `Universe` / `Builder` definitions, including the grid-size derivation |
+| [src/atlas/universe/universe_state.cu](../../../src/atlas/universe/universe_state.cu) | The leaf constructors and `size` / `reset` overrides |
+
+---
+
+[← Fluid](../fluid/fluid.md) · [Contents](../../README.md) · [Material →](../material/material.md)

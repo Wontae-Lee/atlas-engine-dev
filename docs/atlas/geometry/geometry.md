@@ -1,37 +1,17 @@
 # Geometry
 
-The geometry module supplies the concrete shapes the rest of the engine tests
-points and rays against: the collider sweeps particles against a shape, the sink
-and source classify points inside/on a boundary, and the BVH accelerates
-triangle-mesh queries. It follows the **tagged-union leaf** pattern used across
-the engine (the same one `collider.h` uses): a single concrete umbrella type,
-`Geometry`, wraps one of several self-contained leaf shapes and forwards every
-query to it.
+`Geometry` answers distance, containment, and ray queries in a shape's local
+frame. A [Unit](../unit/unit.md) supplies the transform between this frame and
+the world. Sources and sinks classify points against the shape, while colliders
+trace swept particle paths.
 
-## Files
+The tagged union stores primitive shapes by value. For a triangle mesh it stores
+a `TriangleMeshView`, whose pointers borrow storage from a host-side
+`TriangleMesh`. Keep that owner alive while queries use the view.
 
-| File | Role |
-|---|---|
-| `include/atlas/geometry/geometry.h` | `Geometry` umbrella (`DeviceVariant`) + `ConceptGeometry` + the query visitor functors + `GeometryVariant` |
-| `include/atlas/geometry/geometry_type.h` | `enum class GeometryType : int` — the discriminant |
-| `include/atlas/geometry/box.h` | `Box` leaf (axis-aligned) + `Builder` |
-| `include/atlas/geometry/circle.h` | `Circle` leaf (flat disk) + `Builder` |
-| `include/atlas/geometry/cylinder.h` | `Cylinder` leaf (z-axis, cap/open) + `Builder` |
-| `include/atlas/geometry/plane.h` | `Plane` leaf (infinite half-space) + `Builder` |
-| `include/atlas/geometry/polygonal_prism.h` | `PolygonalPrism` leaf (regular n-gon extrusion) + `Builder` |
-| `include/atlas/geometry/sphere.h` | `Sphere` leaf + `Builder` |
-| `include/atlas/geometry/square.h` | `Square` leaf (flat patch) + `Builder` |
-| `include/atlas/geometry/triangle.h` | `Triangle` leaf (single face) + `Builder` |
-| `include/atlas/geometry/triangle_mesh.h` | `TriangleMeshView` (the union leaf) + `TriangleMesh` (host owner) + `Builder` |
-| `src/atlas/geometry/*.cu` | out-of-line `Builder` implementations; `triangle_mesh.cu` also holds the mesh owner's copy/move, BVH/cache builders, OBJ loader, and view forwarders |
+<a id="design"></a>
 
-The per-leaf `.cu` files (`box.cu`, `circle.cu`, `cylinder.cu`, `plane.cu`,
-`polygonal_prism.cu`, `sphere.cu`, `square.cu`, `triangle.cu`) are small: they contain only the
-host-side `Builder` methods (`build`, `make_host_shared`, the `with_*` setters,
-`validate`). All query math is `ATLAS_ALL_DEVICE` and lives inline in the
-headers so it also compiles for the device.
-
-## Design
+## Shape dispatch and queries
 
 `Geometry` is a **`DeviceVariant`** (see `core/device_variant.h`): a `type` tag
 plus a `union` of the leaf shapes. Because every leaf is trivially copyable, the
@@ -134,13 +114,13 @@ cannot happen, but *can* if the discriminant is corrupted directly.
 | `is_valid` | `false` |
 | `trace` | empty `HitSurface` |
 
-> **Stale Doxygen.** `geometry.h`'s `@return` for `closest_point` claims the
-> no-active-leaf fallback is `Float3(0,0,0)`. The implementation actually returns
-> the query point `p` (and the function's own inline comment agrees: *"Fallback
-> returns the query point itself (distance zero)"*). The behavior above — `p` —
-> is the real one; only that one `@return` line is wrong.
+For an unmatched tag, the `closest_point()` implementation passes `p` to the
+visitor as its fallback, so the distance between the query point and the result
+is zero.
 
-## The triangle-mesh case is special
+<a id="the-triangle-mesh-case-is-special"></a>
+
+## Triangle-mesh storage and lifetime
 
 Every other leaf is a small value type stored directly in the union. The
 triangle mesh is not: a mesh owns buffers (and a BVH), which would make
@@ -340,7 +320,9 @@ to point at the destination.
 - `TriangleMeshF`, `TriangleMeshHostPtr`, `TriangleMeshDevicePtr` are provided
   aliases.
 
-## Adding a leaf
+<a id="adding-a-leaf"></a>
+
+## Adding a shape
 
 Mirrors the collider/material checklist:
 
@@ -363,3 +345,32 @@ functor, and a `visit`-based member on `Geometry`.
 
 Because leaves are trivially copyable, `DeviceVariant` is the correct umbrella
 here (contrast `Source`, which owns a `DeviceBuffer` and needs `HostVariant`).
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/geometry/geometry.h](../../../include/atlas/geometry/geometry.h) | `Geometry` umbrella (`DeviceVariant`) + `ConceptGeometry` + the query visitor functors + `GeometryVariant` |
+| [include/atlas/geometry/geometry_type.h](../../../include/atlas/geometry/geometry_type.h) | `enum class GeometryType : int` — the discriminant |
+| [include/atlas/geometry/box.h](../../../include/atlas/geometry/box.h) | `Box` leaf (axis-aligned) + `Builder` |
+| [include/atlas/geometry/circle.h](../../../include/atlas/geometry/circle.h) | `Circle` leaf (flat disk) + `Builder` |
+| [include/atlas/geometry/cylinder.h](../../../include/atlas/geometry/cylinder.h) | `Cylinder` leaf (z-axis, cap/open) + `Builder` |
+| [include/atlas/geometry/plane.h](../../../include/atlas/geometry/plane.h) | `Plane` leaf (infinite half-space) + `Builder` |
+| [include/atlas/geometry/polygonal_prism.h](../../../include/atlas/geometry/polygonal_prism.h) | `PolygonalPrism` leaf (regular n-gon extrusion) + `Builder` |
+| [include/atlas/geometry/sphere.h](../../../include/atlas/geometry/sphere.h) | `Sphere` leaf + `Builder` |
+| [include/atlas/geometry/square.h](../../../include/atlas/geometry/square.h) | `Square` leaf (flat patch) + `Builder` |
+| [include/atlas/geometry/triangle.h](../../../include/atlas/geometry/triangle.h) | `Triangle` leaf (single face) + `Builder` |
+| [include/atlas/geometry/triangle_mesh.h](../../../include/atlas/geometry/triangle_mesh.h) | `TriangleMeshView` (the union leaf) + `TriangleMesh` (host owner) + `Builder` |
+| [src/atlas/geometry/*.cu](../../../src/atlas/geometry) | out-of-line `Builder` implementations; `triangle_mesh.cu` also holds the mesh owner's copy/move, BVH/cache builders, OBJ loader, and view forwarders |
+
+The per-leaf `.cu` files (`box.cu`, `circle.cu`, `cylinder.cu`, `plane.cu`,
+`polygonal_prism.cu`, `sphere.cu`, `square.cu`, `triangle.cu`) are small: they contain only the
+host-side `Builder` methods (`build`, `make_host_shared`, the `with_*` setters,
+`validate`). All query math is `ATLAS_ALL_DEVICE` and lives inline in the
+headers so it also compiles for the device.
+
+---
+
+[← Material](../material/material.md) · [Contents](../../README.md) · [Sync →](../sync/sync.md)

@@ -1,132 +1,86 @@
 # Interactive execution and rendering
 
-`src/interactive/` provides a native C++ application around
-[Atlas Core](../architecture/overview.md). It accepts JSON configuration and
-newline-delimited JSON (JSONL) commands, owns multiple simulation sessions,
-records statistics and optional CSV, and can present one session in a native
-OpenGL window. It does not use Python or send per-particle state through JSON.
-
-## Components and ownership
-
-```text
-stdin JSONL → JsonLinesTransport → JsonCodec → InteractiveApplication
-                                         ├─ Server → Session → CoreFactory → Core builders → System
-                                         └─ RenderManager → Renderer → WindowTarget
-                                                              ↑
-                selected Session::scene_view() → RawStateProvider → StateBridge
-                                                   └─ ParticleLayer + GeometryLayer
-```
-
-`SimulationConfig` is the typed, transport-independent simulation description.
-`JsonCodec` decodes it and converts protocol requests and responses.
-`JsonLinesTransport` reads one request per line and writes one response per line.
-`InteractiveApplication` sends simulation commands to `Server` and rendering
-commands to an optional `RenderManager`. `Server` allocates IDs and owns
-`Session` objects. Each Session owns one live Core `System`, its original
-configuration, run state, statistics, and optional `CsvWriter`. `CoreFactory`
-(the compatibility alias is `SystemFactory`) translates configuration to Core
-builder calls, including mesh ownership. It does not keep a second set of
-physical validation rules.
-
-`RenderManager` selects one Server-owned session and owns `WindowTarget` and
-`Renderer`. The renderer owns a `RawStateProvider`, camera, `GeometryLayer`, and
-`ParticleLayer`. It receives short-lived read-only scene views, never a mutable
-`System`. The session owns no OpenGL resources, and `Renderer` never advances
-simulation. `InteractiveApplication::update()` advances running sessions through
-Server and then asks the manager to draw when a frame is due. The two lifetimes
-are independent.
+Interactive runs Atlas simulations as sessions. The JSONL executable accepts
+one JSON request per input line, and a native application can issue the same
+commands directly in C++. Each session owns its simulation state. Either
+entry point can step it, request statistics, or show it in a window.
 
 ## Building and starting
 
-The [build guide](../contributing/build.md) covers TBB, CUDA, presets, and
-graphics dependencies. `atlas::interactive` is the graphics-free execution
-library. `ATLAS_INTERACTIVE_RENDERING=ON` adds `atlas::interactive-rendering` and
-links it into the `atlas-interactive` executable; `OFF` leaves the executable
-headless. The maintained [Interactive example](../../examples/README.md#native-interactive-window)
-uses the same application and renderer composition.
-
-Start the JSONL server with a case:
+For a windowed example, follow the [intake instructions](../../examples/interactive/02_intake/README.md).
+The example loads the configured meshes, opens a window on the initial wing
+pose, and starts advancing the session. For scripted use, build the JSONL
+service from the repository root. The command below builds the TBB executable
+with graphics disabled. The [dependency guide](../contributing/dependencies.md)
+lists its native requirements.
 
 ```bash
+git submodule update --init --recursive external/tinyobj external/protobuf external/json
+cmake -S . -B build/interactive-headless-tbb -G Ninja \
+    -DATLAS_DEVICE_SYSTEM=TBB -DATLAS_INTERACTIVE=ON \
+    -DATLAS_INTERACTIVE_RENDERING=OFF -DATLAS_PYTHON=OFF \
+    -DATLAS_EXAMPLES=OFF -DATLAS_BENCHMARKS=OFF \
+    -DBUILD_TESTING=OFF -DATLAS_GOOGLE_TEST=OFF
+cmake --build build/interactive-headless-tbb --target atlas-interactive-app
 ./build/interactive-headless-tbb/src/interactive/atlas-interactive \
     --config examples/interactive/01_cylinder/config.json
 ```
 
-This emits a `create` response with `request_id: "startup"` and a `session_id`.
-Starting without `--config` lets clients create sessions by command. Commands
-arrive on stdin; responses use stdout. Core logs go to stderr. A rendering-enabled
-executable can also accept `render_open` and `render_close`; the window requires
-a graphics display. The JSONL transport itself remains stdin/stdout.
+Startup returns a `create` response with `request_id: "startup"` and the new
+`session_id`. To advance the cylinder session once and inspect it, enter these
+lines on stdin, using the returned ID. Responses go to stdout and Core logs go
+to stderr.
+
+```jsonl
+{"request_id":"advance","session_id":1,"command":"step"}
+{"request_id":"inspect","session_id":1,"command":"status"}
+{"request_id":"stop","command":"shutdown"}
+```
+
+Omit `--config` to create sessions by command. A rendering-enabled build
+(`ATLAS_INTERACTIVE_RENDERING=ON`) also accepts window commands where a
+graphics display is available. The [build guide](../contributing/build.md)
+covers backend and preset selection.
 
 ## Simulation JSON
 
-A complete simulation object requires `dt`, `fluid`, and `universe`. Arrays of
-`solvers`, `emitters`, `colliders`, and `sinks`, plus `codec`, are optional. JSON
-uses numeric scalars, three-component vectors, and scalar-first quaternions
-`[w,x,y,z]`. The [cylinder case](../../examples/interactive/01_cylinder/config.json)
-is runnable strict JSON; the [template](../../examples/interactive/00_template/reference.jsonc)
-shows the broader field set with comments and is not directly parseable JSON.
-The [runnable template](../../examples/interactive/00_template/config.json)
-starts with two moving particles. Each numbered directory has its own executable
-target and configuration; the [writing guide](../../examples/interactive/00_template/README.md)
-explains how to add the next example.
+The smallest simulation defines a timestep, particle storage, and a grid. The
+following configuration has an empty Fluid with capacity for 64 particles.
+
+```json
+{
+  "dt": 0.01,
+  "fluid": {"buffer_size": 64},
+  "universe": {"lower_corner": [-1, -1, -1], "upper_corner": [1, 1, 1], "cell_size": 0.25}
+}
+```
+
+Add initial particle columns to track moving particles or add emitters to
+introduce them during a run. A complete object requires `dt`, `fluid`, and
+`universe`. The `solvers`, `emitters`, `colliders`, and `sinks` arrays and the
+`codec` object are optional. Vectors have three numeric components.
+Quaternions are scalar-first, in `[w, x, y, z]` order. For a working example,
+use the [two-particle configuration](../../examples/interactive/00_template/config.json).
+The [annotated JSONC reference](../../examples/interactive/00_template/reference.jsonc)
+shows additional fields with comments. The service reads strict JSON.
 
 | Object | Fields | Meaning |
 |---|---|---|
 | `fluid` | `buffer_size` (required), `particle_count`, `statistical_weight`, `materials`, `position`, `velocity`, `species`, `temperature`, `translational_energy`, `rotational_energy`, `vibrational_energy` | Fixed particle capacity, live prefix, species table, and optional initial columns. Each supplied initial column has one value per live particle. |
-| `materials[]` | `type`, `mass`, `translational_energy`, `rotational_energy`, `vibrational_energy`, `reference_diameter`, `reference_temperature`, `viscosity_index`, `scattering_parameter` | Material types: `molecule`, `atom`, `ion`, `neutron`, `solid`. Solid construction uses its mass. Array order determines species indices. |
-| `universe` | `cell_size` (required), `lower_corner` and `upper_corner`, or `geometry`; optional `temperature`, `bulk_velocity`, `field_force`, `gravity`, `thermal_energy`, `knudsen_number` | Domain and fixed grid. A geometry derives the bounds when supplied. Each supplied cell column must match the derived cell count. |
-| `solvers[]` | `kernel`, `majorant_sample_pairs`, `majorant_exhaustive_limit` | DSMC kernel: `hard_sphere`, `variable_hard_sphere`, or `variable_soft_sphere`. Solvers run in array order. |
+| `materials[]` | `type`, `mass`, `translational_energy`, `rotational_energy`, `vibrational_energy`, `reference_diameter`, `reference_temperature`, `viscosity_index`, `scattering_parameter` | Select `molecule`, `atom`, `ion`, `neutron`, or `solid`. Solid construction uses its mass. Array order determines species indices. |
+| `universe` | `cell_size` (required), `lower_corner` and `upper_corner`, or `geometry`. Optional fields include `temperature`, `bulk_velocity`, `field_force`, `gravity`, `thermal_energy`, `knudsen_number` | Domain and fixed grid. A geometry derives the bounds when supplied. Each supplied cell column must match the derived cell count. |
+| `solvers[]` | `kernel`, `majorant_sample_pairs`, `majorant_exhaustive_limit` | Choose `hard_sphere`, `variable_hard_sphere`, or `variable_soft_sphere`. Solvers run in array order. |
 | `emitters[]` | `source`, `generator` | The source places particles and its paired generator initializes their state. |
 | `source` | `type`, `unit`, `tolerance`, `spacing` | `surface` or `volume` emission boundary. |
-| `generator` | `type`, `species_ratios`, `species_numbers`, `temperature`, `bulk_velocity`, `seed`; distribution fields | `uniform` uses `min_value`/`max_value`; `jittering` uses `base_value`/`jitter_radius`; `maxwell_sigma` uses `sigma`; `maxwell_boltzmann` can use `species_mass` or the Fluid material dictionary. |
-| `colliders[]` | `unit`, `momentum_accommodation_coefficient`, `restitution`, `diffuse_sampling` | Isothermal wall; diffuse sampling is `uniform` or `cosine_weighted`. |
+| `generator` | `type`, `species_ratios`, `species_numbers`, `temperature`, `bulk_velocity`, `seed`, distribution-specific fields | `uniform` uses `min_value` and `max_value`. `jittering` uses `base_value` and `jitter_radius`. `maxwell_sigma` uses `sigma`. `maxwell_boltzmann` can use `species_mass` or the Fluid material dictionary. |
+| `colliders[]` | `unit`, `momentum_accommodation_coefficient`, `restitution`, `diffuse_sampling` | The isothermal wall supports `uniform` or `cosine_weighted`. |
 | `sinks[]` | `type`, `unit`, `tolerance` | `surface`, `volume`, or `tracing` removal boundary. |
 | `codec` | `representative_characteristic_length`, `representative_collision_cross_sectional_area`, `representative_statistical_weight`, `representative_cell_volume` | Optional Knudsen-based per-cell solver selector. |
 
-A `unit` contains a required `geometry` and optional `translation`,
-`orientation`, `velocity`, `acceleration`, `angular_velocity`, and
-`angular_acceleration`. For repeated opening and closing, use
-`angular_oscillation` instead of `angular_velocity` / `angular_acceleration`:
+### Geometry and mesh coordinates
 
-```json
-"angular_oscillation": {"axis": [1, 0, 0], "amplitude": 0.34906585, "period": 4.0, "smooth": true, "elapsed": 0.0}
-```
-
-`axis`, `amplitude`, and `period` are required. `axis` is a nonzero world-space rotation axis,
-`amplitude` is the signed maximum angular displacement in radians, and `period`
-is a positive number of simulation seconds for a complete close/open cycle.
-`smooth` is an optional boolean that defaults to `true`; other JSON types are
-rejected. `elapsed` is an optional number in seconds, defaulting to `0.0`;
-booleans, strings, and null are rejected. Core builders require finite
-`0 <= elapsed < period`, validate the other numeric values, and reject
-conflicting angular kinematics. The Unit's configured orientation is the
-zero-angle reference; construction applies the angle and derivatives at
-`elapsed`, so a nonzero value starts partway through the cycle. Linear motion
-is not advanced during this initialization.
-
-In the formulas below, `time = simulation_time + elapsed`. With `smooth: true`,
-the angle relative to the reference orientation is
-`amplitude * (1 - cos(2*pi*time/period)) / 2`: at cycle time zero it is at rest
-at the reference pose, reaches `amplitude` halfway through the period, and
-returns to the reference pose at rest. With `smooth: false`, the angle follows a triangular wave:
-`2*amplitude*phase` for `phase < 0.5`, and `2*amplitude*(1-phase)` otherwise,
-where `phase = (time mod period) / period`. Angular speed stays constant within
-each half-cycle and reverses immediately at the endpoints. At each reversal,
-the angular velocity belongs to the new half-cycle: `+2*amplitude/period` at
-phase zero and `-2*amplitude/period` at phase one-half. The ordinary acceleration
-field is zero; the instantaneous reversal has no finite acceleration value.
-
-Motion advances only with simulation steps; pause freezes it and restart
-restores the configured elapsed time, pose, and derivatives. Rotation is about
-the Unit's translation, so express mesh
-vertices relative to a hinge and place that hinge with `translation`.
-The live Core collider uses the same pose and angular surface velocity that the
-renderer observes; no separate visual animation is needed. Linear translation
-may be combined with the oscillation.
-
-A Unit combines local geometry with its world pose and optional motion.
-Geometry types and their principal fields are:
+A moving boundary has a `unit` with a required `geometry`. Geometry
+coordinates are local to the Unit.
 
 | `type` | Fields |
 |---|---|
@@ -137,132 +91,206 @@ Geometry types and their principal fields are:
 | `sphere` | `center`, `radius` |
 | `square` | `center`, `normal`, `side_length` |
 | `triangle` | `a`, `b`, `c` |
-| `triangle_mesh` | `triangles`, each a three-vertex array, or `file` (OBJ path); optional `translation` |
+| `triangle_mesh` | `triangles`, each a three-vertex array, or `file` (OBJ path), plus optional `translation` |
 | `polygonal_prism` | `center`, `side_count`, `radius`, `height` |
 
-For `triangle_mesh`, `file` loads an OBJ through Core's
-`TriangleMesh::load_from_obj()`. Relative paths resolve from the process working
-directory. Use either `file` or nonempty `triangles`, not both. `translation` defaults
-to `[0,0,0]` and translates mesh vertices in local coordinates before the Unit
-pose is applied. For a hinge at `p`, use geometry `translation = -p` and Unit
-`translation = p`. The factory retains the resulting mesh for the session.
+For a triangle mesh, supply either an OBJ `file` or a nonempty `triangles`
+array. `CoreFactory` uses `TriangleMesh::load_from_obj()` for OBJ files and
+retains the mesh for the session. Relative file paths resolve from the process
+working directory. When using the JSONL service with the intake configurations,
+start it from the built or installed intake example directory containing
+`assets/`, or supply absolute OBJ paths.
 
-`JsonCodec` checks JSON syntax, types, vector dimensions, enum spellings, and
-required fields for partial `validate` targets. Core builders perform Atlas
-semantic and numerical checks, including particle and cell column lengths and
-geometry or policy constraints. The same Core construction path is used for a
-complete `validate` and `create`. A decoding or builder exception becomes a
-failed response with `success: false` and an `error` string; no partial session
-is installed.
+Mesh `translation` defaults to `[0, 0, 0]`. It shifts vertices before the Unit
+pose is applied. For a hinge at point `p` in an OBJ assembly, set the mesh
+translation to `-p` so the hinge lies at the local origin. Set the Unit
+translation to `p` to place that origin at the hinge in world coordinates.
+With the identity orientation, the two translations restore the original mesh
+placement. Rotating the Unit now turns the mesh about the hinge. See the
+[intake hinge layout](../../examples/interactive/02_intake/README.md#initial-geometry-and-hinges).
+
+### Unit pose and angular motion
+
+A Unit accepts `translation`, `orientation`, `velocity`, `acceleration`,
+`angular_velocity`, and `angular_acceleration`. To prescribe repeated opening
+and closing, configure `angular_oscillation` in place of the angular velocity
+and acceleration. The following Unit makes a smooth four-second cycle around
+the world x axis.
+
+```json
+{
+  "geometry": {"type": "box", "lower_corner": [0, 0, 0], "upper_corner": [1, 0.1, 0.1]},
+  "angular_oscillation": {
+    "axis": [1, 0, 0],
+    "amplitude": 0.34906585,
+    "period": 4.0,
+    "smooth": true,
+    "elapsed": 0.0
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `axis` | Required finite, nonzero world-space rotation axis. |
+| `amplitude` | Required signed maximum angular displacement in radians. |
+| `period` | Required positive duration of a complete cycle in simulation seconds. |
+| `smooth` | Optional boolean, default `true`. Selects the smooth or constant-speed motion profile. |
+| `elapsed` | Optional number, default `0.0`. Initial time in the cycle, in seconds. Core requires a finite value in `[0, period)`. |
+
+The configured orientation sets the zero-angle reference. At construction,
+the Unit applies the angle and angular derivatives for `elapsed`. Its linear
+position stays at the configured starting translation. Giving neighbouring
+wings the same `period` and successively larger `elapsed` values produces the
+traveling wave in the [second intake case](../../examples/interactive/02_intake/config_2.json).
+
+Let $A$ be the amplitude, $T$ the period, and $t$ the simulation time plus
+`elapsed`. With `smooth` enabled, the angle is
+$A(1 - \cos(2\pi t/T))/2$. Starting from cycle time zero, the Unit leaves
+the reference pose at rest, reaches $A$ halfway through the period, and
+returns to rest at the reference pose after one period.
+
+With `smooth` disabled, let $p = (t \bmod T)/T$. The angle is $2 A p$
+for $p < 0.5$ and $2 A(1-p)$ for the second half-cycle. Angular speed is
+constant within each half. At a reversal the velocity takes its new value,
+$+2A/T$ at phase zero and $-2A/T$ at phase one-half. The ordinary
+acceleration field is zero. The instantaneous reversal has no finite
+acceleration.
+
+Each simulation step advances the pose, including any configured linear
+motion. Pause freezes automatic updates. Restart restores the configured
+elapsed time, pose, and derivatives. Moving-wall reflections use the Unit's
+surface velocity and the renderer draws its current pose. See the
+[Unit reference](../atlas/unit/unit.md).
 
 ## JSONL commands
 
-Requests have `command`, optional caller supplied `request_id`, and a `payload`
-object when arguments are needed. The decoder also accepts arguments at the top
-level for local tools. `create`, `validate`, and `shutdown` are process scoped;
-every other command requires `session_id`. Responses echo `request_id` and
-include `success`, plus `message`, `error`, `session_id`, or `status` when relevant.
+Each request has a `command`, an optional caller-supplied `request_id`, and a
+`payload` object for command arguments. The decoder also accepts arguments at
+the top level. The process-scoped commands are `validate`, `create`, and
+`shutdown`. All others require a `session_id`. Responses echo the
+`request_id` and include `success`, plus `message`, `error`, `session_id`, or
+`status` where applicable.
 
 | Command | Payload | Effect |
 |---|---|---|
-| `create` | `config`, optional `output` | Build a Session and return its new ID and ready status. |
-| `validate` | `target`, `config` | Build a Core object and discard it; no session created. |
-| `start` | none | Set a session to running; the application loop advances it. |
-| `pause` | none | Stop automatic updates. |
+| `validate` | `target`, `config` | Build and discard a Core object. |
+| `create` | `config`, optional `output` | Build a session and return its ID and ready status. |
 | `step` | optional `step_count` (default 1) | Advance the selected session immediately. |
-| `status` | none | Return state, step, simulation time, particle count, source count, sink count. |
-| `save` | `path` | Flush CSV and save a Core snapshot below the requested directory. |
-| `restart` | none | Rebuild from the original config, reset statistics, and enter ready state. |
-| `close` | none | Remove a session; close its window first if selected. |
-| `render_open` | none | Open a window for this live session in a rendering build. |
-| `render_close` | none | Close the selected session's window, leaving the session alive. |
+| `start` | none | Let the application loop advance this session. |
+| `pause` | none | Stop automatic updates. |
+| `status` | none | Return state, step, simulation time, live particle count, and the numbers of configured sources and sinks. |
+| `save` | `path` | Flush CSV output and save a Core snapshot under the requested directory. |
+| `restart` | none | Rebuild from the original configuration, reset statistics, and return to the ready state. |
+| `render_open` | none | Open a window for this session in a rendering build. |
+| `render_close` | none | Close the selected session's window. |
+| `close` | none | Release a session, closing its window first if selected. |
 | `shutdown` | none | Close rendering and request process shutdown. |
 
-`validate` targets are `material`, `geometry`, `unit`, `fluid`, `universe`,
-`solver`, `source`, `generator`, `emitter`, `collider`, `sink`, `codec`, and
-`simulation`. For `generator`, `config` wraps `generator` and optional
-`materials`; `emitter` wraps `source`, `generator`, and optional `materials`. A
-complete `simulation` target takes the ordinary simulation object.
+### Validating a configuration
 
-```json
+Supported targets are `material`, `geometry`, `unit`, `fluid`, `universe`,
+`solver`, `source`, `generator`, `emitter`, `collider`, `sink`, `codec`, and
+`simulation`. A generator target wraps `generator` and optional `materials`
+inside `config`. An emitter target wraps `source`, `generator`, and optional
+`materials`. A simulation target takes a complete simulation object.
+
+```jsonl
 {"request_id":"check","command":"validate","payload":{"target":"universe","config":{"lower_corner":[-1,-1,-1],"upper_corner":[1,1,1],"cell_size":0.25}}}
-{"request_id":"new","command":"create","payload":{"config":{"dt":0.01,"fluid":{"buffer_size":64},"universe":{"lower_corner":[-1,-1,-1],"upper_corner":[1,1,1],"cell_size":0.25}}}}
-{"request_id":"run","session_id":1,"command":"start"}
-{"request_id":"view","session_id":1,"command":"render_open"}
+```
+
+A successful reply to this request is
+`{"request_id":"check","success":true,"message":"valid"}`. The decoder checks
+syntax, types, vector dimensions, enum spellings, and the required fields of
+partial targets. Core builders check particle and cell column lengths and
+the constraints specific to each geometry or policy. Material leaves are
+direct Core values. A dictionary builder requires a nonempty supplied
+dictionary, but `validate material` accepts some nonphysical scalar properties.
+
+Full-simulation validation uses the same Core construction path as `create`.
+A decoding or builder exception returns `success: false` and an `error` string.
+A failed creation leaves the session table intact. The transport continues
+reading after a malformed request.
+
+### Inspecting and saving a run
+
+Start the service without `--config` to try the following sequence. The first
+line creates an empty simulation and enables CSV output. Use the ID returned
+by `create` for the remaining session commands.
+
+```jsonl
+{"request_id":"new","command":"create","payload":{"config":{"dt":0.01,"fluid":{"buffer_size":64},"universe":{"lower_corner":[-1,-1,-1],"upper_corner":[1,1,1],"cell_size":0.25}},"output":{"csv_enabled":true,"output_directory":"results","csv_filename":"statistics.csv"}}}
+{"request_id":"advance","session_id":1,"command":"step","payload":{"step_count":3}}
 {"request_id":"inspect","session_id":1,"command":"status"}
-{"request_id":"hide","session_id":1,"command":"render_close"}
-{"request_id":"pause","session_id":1,"command":"pause"}
 {"request_id":"save","session_id":1,"command":"save","payload":{"path":"snapshots"}}
 {"request_id":"reset","session_id":1,"command":"restart"}
-{"request_id":"step","session_id":1,"command":"step","payload":{"step_count":3}}
 {"request_id":"close","session_id":1,"command":"close"}
 {"request_id":"stop","command":"shutdown"}
 ```
 
-A successful validation response is
-`{"request_id":"check","success":true,"message":"valid"}`. A status response
-includes a `status` object such as
-`{"state":"paused","step":12,"simulation_time":0.12,"particle_count":3,"source_count":0,"sink_count":0}`.
-Malformed input returns a failed response and the transport continues reading.
-Correlate replies by `request_id`.
+After the three manual updates, `status` reports step 3. CSV rows in
+`results/statistics.csv` record completed steps and include the current and
+cumulative numbers of particles spawned by each source and removed by each sink. The `save` command
+flushes CSV output and writes `fluid.bin` and `universe.bin` under
+`snapshots/time_step_3/`. Restart rebuilds the simulation at step 0 and begins
+a fresh CSV file at the same path.
 
-The `create` payload may include an output policy:
+## Components and ownership
 
-```json
-{"csv_enabled":true,"output_directory":"results","csv_filename":"statistics.csv"}
-```
+The execution library `atlas::interactive` provides commands and sessions.
+`JsonLinesTransport` reads and writes the protocol, and `JsonCodec` translates
+it to typed requests and responses. A native caller can supply its own
+`SimulationConfig` or decode a file through the same codec. The
+[example writing guide](../../examples/interactive/00_template/README.md)
+shows how to put a scene and its entry point into a numbered executable target.
 
-CSV rows are appended after completed steps. Session statistics keep current
-and cumulative source and sink counts. `restart` starts a fresh CSV run. `save`
-flushes CSV and writes `time_step_<step>/fluid.bin` and `universe.bin` through
-Core serialization.
+`InteractiveApplication` routes simulation commands to `Server`, which owns
+sessions and their IDs. Each Session retains the original configuration, its
+Core System, statistics, run state, and optional CSV writer. `CoreFactory`
+(also named `SystemFactory`) translates configuration into Core builder calls
+and retains mesh resources. A rendering build adds the
+`atlas::interactive-rendering` library and links it into the service.
+See [frontend boundaries](../architecture/frontends.md) for the ownership
+relationship between the application, sessions, and renderer.
 
 ## Rendering and lifetime
 
-Native applications may construct `RenderManager(initial_camera)` to choose
-their initial framing with a configured `Camera`. Each opened window receives
-a copy of that camera; the default constructor preserves the standard view.
-Use `Camera(position, target, up)` to set the initial pose at construction;
-`up` defaults to `(0, 1, 0)`. Projection settings retain their defaults and
-can be changed through the existing setters.
-This affects presentation only and adds no camera state to the Session or JSON
-simulation configuration.
+To frame a native scene, construct a `Camera(position, target, up)` and pass
+it to `RenderManager(initial_camera)`. The up direction defaults to
+`(0, 1, 0)`. Projection setters control the remaining camera settings. Each
+new window receives a copy of the configured camera. A default-constructed
+manager uses the standard view. Camera state belongs to the presentation layer.
 
-`RenderManager` selects one session by ID. Opening the same session again is
-idempotent; opening another while a window is active fails until the first is
-closed. Each frame obtains a fresh `Session::scene_view()`: live particle buffer
-views, current boundary poses and geometry descriptions, and Universe bounds.
-Mesh views also borrow the factory-owned Core mesh used by the simulation,
-including its local translation. Rendering does not reload OBJ files or rely on
-an inline JSON triangle array for file-backed meshes.
-These views are borrowed from the live System, retained meshes, and stored configuration. They
-must not survive a resize, restart, or session destruction. `RawStateProvider`
-uploads particle columns to reusable OpenGL buffers, passes geometry poses to
-`GeometryLayer`, and clears borrowed geometry references after the frame.
-`ParticleLayer` draws particles. Infinite planes are displayed as bounded
-patches based on the Universe.
+The manager displays one session at a time. Opening an already selected
+session succeeds. To open another, close the active window first. For a
+rendering-enabled service use `render_open` and `render_close` with the
+selected session's ID. Closing the native window or issuing `render_close`
+leaves the session available to run or step. Closing the selected session
+or shutting down releases the graphics resources first.
 
-For TBB, `StateBridge` uploads host-accessible Core storage to OpenGL. For CUDA
-it normally keeps OpenGL buffers registered with CUDA and copies device to
-device. Buffer growth recreates a registration; if registration is unavailable,
-it copies through host staging. No JSON or NumPy array is involved.
+### From live state to a frame
 
-Rendering never advances the simulation. Closing the native window stops
-rendering only; its Server-owned session remains alive and may continue running
-or be stepped without a window. `render_close` has the same separation. `close`
-and `shutdown` release graphics resources before destroying the selected
-session or server state.
+1. `InteractiveApplication::update()` advances running sessions through the
+   Server and asks the manager to draw when a frame is due.
+2. `Session::scene_view()` supplies live particle buffers, Universe bounds,
+   and current boundary poses and geometry. For a file-backed mesh it borrows
+   the same locally translated Core mesh used by the simulation.
+3. `RawStateProvider` uses `StateBridge` to upload particles to reusable OpenGL
+   buffers. TBB uploads from host-accessible memory. CUDA normally copies
+   between registered device buffers and recreates registrations when buffers
+   grow. It stages through host memory if registration is unavailable.
+4. `ParticleLayer` draws particles. `GeometryLayer` uses the boundary poses to
+   draw geometry, displaying infinite planes as patches sized from the Universe.
+   Borrowed geometry references are cleared after the frame. Views of Core
+   data must expire before a resize, restart, or session destruction.
 
-A headless build (`ATLAS_INTERACTIVE_RENDERING=OFF`) still accepts all simulation
-and validation commands. `render_open` and `render_close` produce a failed
-response with `Rendering is unavailable in this build.` Direct calls to
-`Server` also reject rendering commands; use `InteractiveApplication` to
-coordinate them.
+Headless builds still handle simulation and validation commands. Window
+commands return the error `Rendering is unavailable in this build.` Native rendering
+commands go through `InteractiveApplication` because a direct `Server` owns
+no renderer. The implemented presentation path is the native window.
+`OffscreenTarget` has no headless OpenGL context and `FrameStream` has no
+concrete encoder or network transport.
 
-The current transport is JSONL on stdin/stdout. `OffscreenTarget` has no headless
-OpenGL context and `FrameStream` has no concrete encoder or network transport,
-so the implemented presentation path is the native window. Material leaves are
-direct Core value types: their construction does not currently reject every
-nonphysical scalar property. The material dictionary builder checks that a
-supplied dictionary is nonempty; `validate material` is not a complete physical
-material audit.
+---
+
+[← Python bindings](python.md) · [Contents](../README.md) · [Contributing a change →](../contributing/workflow.md)

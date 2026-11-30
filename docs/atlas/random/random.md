@@ -1,24 +1,9 @@
 # Random
 
-The random module is Atlas's own, backend-agnostic pseudo-random plumbing. It is
-not a step in the `System::update()` pipeline; it is a **primitive** the emit
-phase (the particle generators) and the solve phase (the DSMC solver, the
-colliders, the spatial hashing) build on. It exists so that a host (TBB) build
-and a CUDA build draw the **identical random stream** — a case reproduced on the
-CPU must not diverge from the GPU run it is meant to check. Everything here is
-header-only and `ATLAS_ALL_DEVICE`, so each device thread constructs an engine
-from its own index and draws locally, with no shared mutable state and no locking.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/random/default_random_engine.h` | `default_random_engine` — a Park-Miller minimal-standard LCG (`x = 48271·x mod 2^31-1`) |
-| `include/atlas/random/uniform_real_distribution.h` | `uniform_real_distribution<T=float>` — maps an engine draw onto `[min, max)` |
-| `include/atlas/random/seed.h` | Named `constexpr` constants for the engine's *stateless* hashing/mixing (sine-hash, SplitMix64, per-purpose salts, Morton bit-spread) |
-
-There is no `src/atlas/random/` — the whole module is inline in headers, as
-`ATLAS_ALL_DEVICE` device-reachable code must be.
+`default_random_engine` produces a reproducible sequence of integers from a seed
+on both backends. `uniform_real_distribution` maps the output into a floating-point
+interval. Each thread can keep its own engine state. The [sampling module](../sampling/sampling.md)
+also uses constants from `seed.h` to derive draws from an index and seed.
 
 ## `default_random_engine`
 
@@ -57,15 +42,10 @@ Contracts that the signature cannot show:
 - **Trivially copyable, every member `ATLAS_ALL_DEVICE`.** The engine is a
   value captured into device lambdas; each thread owns its own.
 
-The engine is **produced** in exactly four places — the generators
-`jittering_generator.cu:84`, `uniform_generator.cu:84`,
-`maxwell_boltzmann_generator.cu:81`, `maxwell_sigma_generator.cu:79` — each
-`default_random_engine engine(static_cast<unsigned int>(key))` where `key` is a
-per-slot `shuffle_key(index, seed)`. It is **consumed** entirely through the
-`sampling/` free functions (`generate_standard_normal_pair`,
-`sample_uniform_vector`, `sample_normal_vector`, `sample_random_unit_vector`,
-`sample_weighted_choice`, and so on), which take it by `default_random_engine&`
-and advance it.
+Particle generators seed an engine for each slot from its shuffled index and seed.
+The DSMC scatter path also uses a seeded engine for collision angles. Passing an
+engine by reference to sampling functions advances that local stream. Use
+`seed(s)` to restart a stream or `discard(n)` to advance it by `n` draws.
 
 ## `uniform_real_distribution<T = float>`
 
@@ -85,17 +65,16 @@ class uniform_real_distribution final {
 ```
 
 - **The interval stays half-open.** The engine yields `[1, m-1]`, so
-  `(x - 1) / (m - 1 + 1)` lands in `[0, 1)`. But rounding the quotient to `float`
+  `(x - 1) / (m - 1)` lands in `[0, 1)`. But rounding the quotient to `float`
   can round the largest states up to exactly `1`; `operator()` nudges that case
   back to `1 - 2^-24` (`nextafter_below_one()`). Callers that take `log(u)` —
   `generate_standard_normal_pair`'s Box-Muller — rely on `u < 1`.
 - **Ordering is the caller's job.** The two-argument constructor does not check
   `max >= min`; a reversed pair simply yields draws outside the nominal interval.
-  Consistent with the no-defensive-checks house rule.
 
-Every instantiation across the tree uses the **two-argument** constructor, almost
-always `(0.0f, 1.0f)` to get `u ∈ [0, 1)` for a subsequent transform (Box-Muller,
-inverse CDF, box sampling): `sampling.h:59, 109, 233, 266, 412`.
+
+The default distribution covers `[0, 1)`. Use the two-argument constructor
+to choose the endpoints. `min()` and `max()` return those configured values.
 
 ## `seed.h` — stateless hashing constants
 
@@ -131,39 +110,22 @@ magnitude sensitivity. `dsmc_scatter` therefore seeds a `default_random_engine` 
 Every constant in `seed.h` has at least one consumer outside the file; none is
 orphaned.
 
-## Deliberately absent
+<a id="deliberately-absent"></a>
 
-- **No `<random>`, no `thrust::random`.** The recurrence and the distribution are
-  reimplemented by hand precisely so the CUDA and TBB backends produce the same
-  stream. Aliasing a standard-library or Thrust engine would make the two builds
-  diverge, defeating CPU-vs-GPU reproducibility.
-- **Not cryptographic.** A minimal-standard LCG is fast and cheap to copy but weak;
-  an accepted trade-off for Monte-Carlo particle sampling, stated in the header.
-- **One distribution only.** `uniform_real_distribution` is the sole distribution
-  type; every other shape (normal, unit vector, weighted choice) is a transform of
-  a uniform draw living in `sampling/`, not a distribution class here.
-- **Stateless-first.** The stateful engine is used only where a thread needs many
-  correlated draws (the generators). Hot device paths hash indices directly through
-  `seed.h`, carrying no RNG object — that is the whole reason `seed.h` exists.
+<a id="not-implemented"></a>
 
-## Not implemented
+## Choosing a random stream
 
-Nothing in this module is an orphaned type or an accepted-but-ignored parameter;
-the gaps are unused corners of two otherwise-live `std`-shaped RNG interfaces.
+Atlas implements the same recurrence and uniform distribution on TBB and CUDA.
+The generator is a lightweight Monte Carlo engine with a predictable sequence.
+Keep a local engine when a generator or collision scatter needs successive draws.
+For a single draw keyed by a cell or particle index, the [sampling module](../sampling/sampling.md)
+provides stateless hashes. It also supplies transforms from uniform draws to
+normal variates, directions, and weighted choices.
 
-| What | Where | Evidence | Kind |
-|---|---|---|---|
-| `default_random_engine::discard(unsigned long long)` | `default_random_engine.h:93` | A grep of `include src tests benchmarks` for `discard` finds no call on an engine anywhere (only unrelated matches: `float3` overloads, the `ATLAS_NODISCARD` macro, doc prose). | Declared, never called. Present for `UniformRandomBitGenerator` interface completeness, not by design need. |
-| `default_random_engine::seed(result_type)` as a re-seed | `default_random_engine.h:64` | Its only caller is the engine's own seeding constructor (`default_random_engine.h:56`). No external `.seed(` / `->seed(` call exists. | Reached, but never used as a standalone re-seed — every producer constructs a fresh engine instead of re-seeding one. |
-| `default_random_engine()` default (no-arg) constructor | `default_random_engine.h:47` | Grep finds only the definition line; every producer uses the explicit seeding constructor. | Declared, never called. Interface completeness. |
-| `uniform_real_distribution::min()` / `max()` getters | `uniform_real_distribution.h:73, 79` | No `.min()` / `.max()` call on a distribution object anywhere in the tree (the only static `min()`/`max()` uses are `default_random_engine::{min,max}` inside `operator()`). | Declared, never called. Standard-distribution-shaped accessors with no consumer. |
-| `uniform_real_distribution()` default (no-arg) constructor | `uniform_real_distribution.h:33` | Every instantiation (`sampling.h:59, 109, 233, 266, 412`) uses the two-argument constructor; no `uniform_real_distribution<...> name;` form exists. | Declared, never called. The two-arg `(0,1)` form is used even where `[0,1)` is wanted. |
+<a id="extending"></a>
 
-None of these is dead by design flaw — they are the unexercised members of a
-deliberately `std`-shaped interface. Recorded for a human to decide; nothing here
-proposes removal.
-
-## Extending
+## Adding an engine, distribution, or seed constant
 
 - **A different generator or period**: change `multiplier` / `modulus` /
   `default_seed` in `default_random_engine`, keeping the never-zero invariant
@@ -182,3 +144,20 @@ proposes removal.
   invariant — a non-zero state — is enforced at runtime by `seed()` mapping a
   zero-congruent seed onto `default_seed`; a mis-ordered distribution interval is
   not checked and is the caller's responsibility.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/random/default_random_engine.h](../../../include/atlas/random/default_random_engine.h) | `default_random_engine` — a Park-Miller minimal-standard LCG (`x = 48271·x mod 2^31-1`) |
+| [include/atlas/random/uniform_real_distribution.h](../../../include/atlas/random/uniform_real_distribution.h) | `uniform_real_distribution<T=float>` — maps an engine draw onto `[min, max)` |
+| [include/atlas/random/seed.h](../../../include/atlas/random/seed.h) | Named `constexpr` constants for the engine's *stateless* hashing/mixing (sine-hash, SplitMix64, per-purpose salts, Morton bit-spread) |
+
+There is no `src/atlas/random/` — the whole module is inline in headers, as
+`ATLAS_ALL_DEVICE` device-reachable code must be.
+
+---
+
+[← Solver](../solver/solver.md) · [Contents](../../README.md) · [Sampling →](../sampling/sampling.md)

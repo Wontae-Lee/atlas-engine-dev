@@ -1,282 +1,56 @@
-# Python Bindings
+# Python bindings
 
-The Python package exposes math, geometry, spatial queries, simulation objects,
-sampling, and snapshot serialization. Public modules follow `include/atlas/`
-and re-export the native nanobind classes and functions. Creation APIs are
-PascalCase classes: `Fluid(...)`, `Sphere(...)`, `Molecule(...)`, and
-`System(...)`. Classes are also exported directly from `atlas`. Free mathematical,
-sampling, and serialization operations remain snake_case functions.
+The `atlas-engine` distribution exposes Atlas Core as the `atlas` Python
+package. Construct a `System`, call `update()` to advance by one timestep,
+then read particle or cell state from the System. Both the TBB and CUDA
+extensions expose the same Python classes and return NumPy arrays in host
+memory.
 
-The Python API mirrors the user-facing Atlas core object model, ownership
-boundaries, and capabilities. It does not expose every low-level C++
-implementation type. Python-specific code is limited to type conversion, NumPy
-transfer, lifetime retention, and runtime forms of template APIs. It is not an
-application or interactive rendering layer.
+## Installing from PyPI
 
-The root `bindings/python/atlas/module.cpp` is the single extension translation unit.
-Registration headers under `bindings/python/atlas/` mirror the corresponding C++
-header paths and define inline
-`register_<type>()` functions. The entry point builds as `_core_tbb` or
-`_core_cuda`, creates submodules, and arranges registration in dependency order.
-The `_core.py` facade connects the public imports to the selected extension.
+Install the package in the Python environment where the simulation will run.
+
+```bash
+python -m pip install atlas-engine
+```
+
+The project publishes TBB wheels for supported Linux x86_64 interpreters.
+When pip builds from a source distribution, install the
+[native build dependencies](../contributing/dependencies.md) first. For a
+checkout or a combined TBB/CUDA wheel, see [Building the module](#building-the-module)
+and [Packaging a wheel](#packaging-a-wheel-and-installing-it-later).
 
 ## Default engine
 
-Select the engine before importing any Atlas classes or computational submodules:
+Choose a backend before importing any native classes or computational
+submodules. This example selects the CPU extension in the published wheel.
 
 ```python
 import atlas
 
 print(atlas.available_engines())
-atlas.set_default_engine("cuda")
+atlas.set_default_engine("tbb")
 print(atlas.get_default_engine())
-
-from atlas import Float3, Fluid, System, Universe
 ```
 
-The accepted names are `tbb` and `cuda`. `available_engines()` lists installed
-extensions, not GPU availability. With no explicit choice, TBB is preferred;
-a CUDA-only installation defaults to CUDA. A missing requested extension raises
-an error instead of selecting another engine.
+`available_engines()` lists installed extensions. If `"cuda"` is installed,
+select it to run on a GPU with a compatible driver. When both extensions are
+installed, the default is `tbb`. A CUDA-only installation defaults to `cuda`.
+Requesting a missing extension raises an error. Parallel floating-point results
+can differ between backends.
 
-`ATLAS_DEFAULT_ENGINE=cuda` (or `tbb`) sets the initial default for a process.
-`set_default_engine()` can override it until the native extension is loaded.
-Importing `atlas` and querying the engine do not load either native extension.
-The first class or computational submodule import fixes the engine for that
-process. Re-selecting the same engine is allowed; selecting the other afterward
-raises `RuntimeError`. Start a new process to use another engine. Objects and
-class references already imported are never migrated to another backend.
+`ATLAS_DEFAULT_ENGINE=tbb` or `ATLAS_DEFAULT_ENGINE=cuda` sets the process
+default. Importing `atlas` or querying that default leaves the engine choice
+open. The first import of a native class or computational submodule loads the
+extension. After that, `set_default_engine()` accepts the current engine and
+raises `RuntimeError` for a different one. Start a new process to switch.
 
-Both engines expose the same PascalCase API and NumPy host-array interface.
-CUDA executes the engine's device kernels on the GPU; TBB executes the CPU
-implementation. Parallel floating-point results need not be bit-for-bit equal.
+## Constructing and advancing a System
 
-## Installing from PyPI
-
-The published `atlas-engine` package provides TBB wheels for supported Linux
-x86_64 Python interpreters. Install it with `python -m pip install atlas-engine`,
-then import it as `atlas`. On other platforms, pip may build from the source
-distribution, which requires the native build dependencies described below.
-
-## Building the module
-
-The module is built when `ATLAS_PYTHON` is on. It needs the nanobind submodule
-and a Python 3.9+ interpreter with development headers:
-
-```bash
-git submodule update --init --recursive external/nanobind
-cmake -S . -B build/tbb \
-    -DATLAS_DEVICE_SYSTEM=TBB \
-    -DATLAS_PYTHON=ON \
-    -DATLAS_BENCHMARKS=OFF \
-    -DATLAS_EXAMPLES=OFF \
-    -DATLAS_INTERACTIVE=OFF \
-    -DATLAS_INTERACTIVE_RENDERING=OFF
-cmake --build build/tbb --target atlas_python
-```
-
-The CMake target builds the private `_core_tbb` or `_core_cuda` extension. A usable Python package
-combines that extension with the modules under `bindings/python/atlas`; install the
-project (or a wheel as described below) before importing it:
-
-```bash
-python -m pip install -e .
-python -c "import atlas; print(atlas.math.Bool3)"
-```
-
-Array read-back returns NumPy arrays, so `numpy` is a declared runtime dependency
-(`pyproject.toml`) and is installed with the wheel. Fluid and Universe state arrays,
-searcher arrays, and decoded snapshot arrays are owned host copies. Updating one
-does not update the simulation; use the state setters to upload changes. The binding
-copies directly between an engine buffer and NumPy-owned memory. Under CUDA, a NumPy
-request necessarily performs a device-to-host transfer because NumPy storage is CPU
-memory.
-
-The native interactive renderer consumes Atlas Core directly and does not route
-real-time state through Python or NumPy. See [Interactive](interactive.md).
-
-## Packaging a wheel and installing it later
-
-For a redistributable, self-contained wheel, build inside the `wheel` Docker stage
-(it pre-installs scikit-build-core, nanobind, build, auditwheel, and patchelf) and
-run [`scripts/build_wheels.sh`](../../scripts/build_wheels.sh). Initialise the
-submodules the build needs first — the script builds against the mounted sources:
-
-```bash
-git submodule update --init --recursive \
-    external/nanobind external/tinyobj external/protobuf
-
-docker build --target wheel -t atlas-wheel .
-
-# CPU-only wheel (no GPU or driver at run time); omit ATLAS_WHEEL_BACKENDS for both.
-docker run --rm -v "$PWD":/workspace -w /workspace \
-    -e ATLAS_WHEEL_BACKENDS=TBB \
-    atlas-wheel -c 'bash scripts/build_wheels.sh'
-```
-
-auditwheel repairs the wheel — bundling `libtbb`, `libstdc++`, and (for CUDA)
-`libcudart`, but never the `libcuda.so.1` driver — and writes it to `dist/tbb/`
-(and `dist/cuda/` when CUDA is requested). The CUDA wheel includes both native
-extensions, so either engine can be selected after installing that one wheel.
-The TBB wheel contains only `_core_tbb` and has no CUDA runtime dependency.
-Both extensions in a CUDA wheel are built with the same Python interpreter.
-The module is compiled with
-nanobind's `STABLE_ABI`: on Python 3.12+ this yields one `abi3` wheel that serves
-later versions, but on earlier interpreters the wheel is version-specific (e.g.
-`cp311`), so build one per target Python. Install and use it:
-
-```bash
-pip install dist/tbb/atlas_engine-*.whl
-python -c "import atlas; print(atlas.math.Bool3)"
-```
-
-The TBB wheel carries its own TBB runtime, so no system `libtbb` is required.
-Selecting CUDA additionally needs a matching NVIDIA driver and a GPU at run time;
-selecting TBB from the combined wheel does not load the CUDA extension. To
-build a wheel without Docker, install the front-end tools
-(`pip install "scikit-build-core>=0.10" "nanobind>=2.0" build`) and run
-`python -m build --wheel -C cmake.define.ATLAS_DEVICE_SYSTEM=TBB`, but such a wheel
-is not auditwheel-repaired and depends on the host's `libtbb`.
-
-`scripts/build_wheels.sh` builds TBB first even when only CUDA output is
-requested, then passes its raw extension to the CUDA build through
-`ATLAS_PYTHON_TBB_EXTENSION`. Direct CMake/scikit-build builds produce only the
-selected engine unless this path is supplied. Do not install separate TBB and
-CUDA wheels on top of each other to combine them: they share a distribution
-name. Install the combined CUDA wheel instead.
-
-## Math API
-
-- `Bool3`: default, copy, and component constructors; writable `x/y/z`;
-  `all/any/none`; component-wise `&`, `|`, and `~`.
-  Implicit truth conversion raises `TypeError`; choose a reduction explicitly.
-- `Int3`: constructors, components, checked indexing (including negative
-  indices), arithmetic, comparisons, extrema, and zeroing.
-- `Float3`: constructors, components, checked indexing, scalar/vector
-  arithmetic, comparisons, dot/cross products, length, normalization,
-  reflection, projection, and tangent queries.
-- `Float3x3`: constructors, nine writable components, flat or row/column
-  indexing, arithmetic, determinant, transpose, inverse, and linear solves.
-  `try_inverse()` and `solve()` return `None` on failure.
-- `Quaternion`: component, axis-angle, Euler, and matrix construction;
-  writable components, indexing, arithmetic, normalization, interpolation,
-  rotation, and matrix conversion.
-
-Free math helpers include `dot`, `cross`, `clamp`, `normalized_or`,
-`orthonormal_basis`, `spherical_direction`, matrix operations, and
-`solve_quadratic`. Constants include `pi`, `SQRT_TWO`,
-`boltzmann_constant`, `gravity`, `eps`, `tol`, `far`, and `inf`.
-The explicit export list lives in
-[`math/__init__.py`](../../bindings/python/atlas/math/__init__.py).
-
-## Registration layout
-
-- [`module.cpp`](../../bindings/python/atlas/module.cpp): the extension entry point,
-  version, and native submodule registration order.
-- [`math/vector/bool3.h`](../../bindings/python/atlas/math/vector/bool3.h):
-  `atlas::python::math::register_bool3` registers Bool3. The remaining math
-  types and functions have their own matching registration headers.
-- [`math/__init__.py`](../../bindings/python/atlas/math/__init__.py): re-exports
-  native types and functions under the public `atlas.math` path.
-- [`CMakeLists.txt`](../../bindings/python/atlas/CMakeLists.txt): builds `module.cpp`
-  into the selected native extension and assigns an engine-specific nanobind
-  domain so native type registries cannot be confused.
-- [`_engine.py`](../../bindings/python/atlas/_engine.py): validates the selected engine
-  and loads it once. The root package lazily resolves PascalCase exports.
-
-There is no separate `bind/` tree, generic registration wrapper, or per-type
-registration class. Add registration headers under the matching C++ paths,
-call them from `module.cpp`, and add public names to the module's `__init__.py`.
-Include the matching nanobind caster
-for every STL argument or return type. Native source/header files are excluded
-from wheels; they remain in source distributions.
-The source-distribution include patterns are anchored at the repository root
-so local CMake build trees cannot contribute files to a release archive.
-
-The wheel smoke command checks math imports and operations. The simulation
-examples use the PascalCase classes exported from `atlas`. Each has an independent
-numbered directory: run `python examples/python/00_template/main.py 40` to start small
-or `python examples/python/01_cylinder/main.py 40` for DSMC flow. The
-[template writing guide](../../examples/python/00_template/README.md) explains
-how to copy a directory and construct a new simulation without case dispatch.
-
-## Registered modules
-
-| Public module | Registered API |
-|---|---|
-| `math` | Vectors, matrices, quaternions, constants, and free math functions |
-| `spatial` | Ray, hit results, AABB queries/transforms, BVH, LBVH, and SAHBVH |
-| `geometry` | Geometry queries and primitive/mesh classes |
-| `sync`, `unit` | Pose transforms and moving geometry |
-| `material` | Material types, species classes, and MaterialDictionary |
-| `fluid`, `universe` | State owners, array access, creation, and snapshot loading |
-| `source`, `generator` | Emission sources and velocity/species generators |
-| `solver`, `codec` | DSMC kernel/solver and Knudsen codec |
-| `collider`, `sink` | Isothermal reflection and volume/surface/tracing removal |
-| `system` | Simulation assembly, component access, persistence, and stepping |
-| `searcher` | Spatial hashing and host copies of search results |
-| `random`, `sampling` | Random engines, distributions, seeds, and sampling helpers |
-| `serialization` | Binary snapshot reading, writing, and state restoration |
-
-Nested Python import paths also expose `math.vector`, `math.matrix`,
-`spatial.bounding_volume_hierarchy`, `solver.dsmc`, and `solver.dsmc.kernel`.
-They reference the same registered types as their parent modules.
-
-The mirror describes registration file locations, not complete coverage of
-every C++ declaration. Internal template infrastructure (`core`, `buffer`,
-`container`, `memory`, `parallel`, and `scan`), device views, logging, and
-individual low-level kernel implementations have no separate Python bindings.
-Concrete leaf classes such as `Sphere`, `Molecule`, `VolumeSource`, and
-`UniformGenerator` are Python subclasses of their registered umbrella type.
-Their constructors are bound in the corresponding C++ registration header with
-nanobind's `nb::new_`. Nanobind retains the native owner and gives the result the
-requested Python subtype, so `type(Sphere(...)) is Sphere` and
-`isinstance(Sphere(...), Geometry)` both hold. Methods operate on the same native
-storage; there is no Python attribute-forwarding data wrapper.
-
-Only shared language-boundary infrastructure lives in
-`bindings/python/atlas/detail/`: `array.h` owns NumPy transfers and
-`ownership.h` retains native resources referenced through Python objects.
-Fluid and Universe runtime state-name dispatch lives beside its owner in
-`fluid/fluid_state.h` and `universe/universe_state.h`. BVH, searcher,
-serialization, collider, and sink adaptations remain in their feature
-directories. The ownership wrappers preserve the lifetime of C++ objects
-referenced by Geometry, Unit, Source, Collider, Sink, and System.
-`System(...)` consumes its Fluid and Universe arguments; read or modify their
-state through the resulting System afterward. The `system.fluid` and
-`system.universe` references are available immediately even while the consumed
-Python input variables remain in scope; those relinquished input wrappers must
-not shadow the System-owned native objects.
-
-The binding follows the C++ ownership boundaries. `System` exposes the state
-owners it consumed, while properties and arrays remain on those owners:
-
-```python
-simulation.update()
-print(simulation.fluid.particle_count)
-positions = simulation.fluid.positions()
-print(simulation.universe.cell_count)
-print(simulation.searcher.cell_count)
-```
-
-`System` does not duplicate Fluid or Universe properties. Python applications
-decide when to read state and whether to analyze, plot, or save the returned
-NumPy copies. `System.searcher` is a reference to the native searcher owned by
-the System. `SpatialHashingSearcher` classifies particles and exposes the
-resulting index; solver execution remains a System responsibility.
-
-Leaf-specific APIs remain on their leaf classes. For example,
-`IsothermalCollider.reflect()` and its accommodation coefficient are not
-members of the generic `Collider` umbrella.
-
-`System` uses an in-place `__init__` binding so move-only arguments are consumed
-once. Other owner constructors use `nb::new_` to retain their C++ builder's
-ownership semantics. Alternative state creation is available as
-`Fluid.from_arrays()`, `Fluid.load()`, `Universe.from_geometry()`, and
-`Universe.load()`; the load methods accept strings and `pathlib.Path` values.
-`TriangleMesh` overloads its constructor for an OBJ path,
-triangle list, or vertex/index arrays; `Plane` accepts either normal/offset or
-point/normal arguments.
+Public creation APIs are PascalCase classes. Import them from `atlas` or
+from the module that owns the type. Free math, sampling, and serialization
+functions use snake_case. The following System has an empty Fluid, a cubic
+grid, and a spherical volume sink.
 
 ```python
 from atlas import Float3, Fluid, Sphere, System, Unit, Universe, VolumeSink
@@ -289,13 +63,228 @@ simulation = System(
     dt=0.01,
     sinks=[boundary],
 )
+
+simulation.update()
+print(simulation.fluid.particle_count)
+positions = simulation.fluid.positions()
+print(simulation.universe.cell_count)
+print(simulation.searcher.cell_count)
 ```
 
-Run `python -X faulthandler -m unittest discover -s tests/python -v` against an
-installed wheel to check constructor identity, module exports, state lifecycles,
-owned NumPy snapshots, native ownership after garbage collection, spatial
-queries, serialization, controlled errors, and deterministic simulation steps.
-Set `ATLAS_DEFAULT_ENGINE=tbb` and `ATLAS_DEFAULT_ENGINE=cuda` in separate runs
-to check both backends from the combined wheel. The parity test also launches
-each engine in its own subprocess. See
-[`tests/python/README.md`](../../tests/python/README.md).
+`System(...)` consumes the Fluid and Universe arguments. Read and modify
+them through `simulation.fluid` and `simulation.universe` as soon as the
+constructor returns, even if the original Python variables are still in scope.
+The System also owns its searcher. `simulation.searcher` exposes classification
+results, while `update()` drives solver execution. The [simulation
+pipeline](../architecture/simulation-pipeline.md) describes one update.
+
+### Runnable Python examples
+
+From the repository root, run one of the numbered examples against the
+installed package. The template starts with two moving particles. The cylinder
+example adds DSMC flow. The argument sets the number of update steps.
+
+```bash
+python examples/python/00_template/main.py 40
+python examples/python/01_cylinder/main.py 40
+```
+
+The [template writing guide](../../examples/python/00_template/README.md)
+explains how to construct a new simulation in its own example directory.
+
+## NumPy state and mesh arrays
+
+`Fluid.from_arrays()` accepts contiguous host arrays with the following shapes
+and element types. Mesh construction also accepts NumPy vertex and face arrays.
+
+| Input | Shape | NumPy dtype |
+|---|---|---|
+| Fluid positions and velocities | `(N, 3)` for `N` live particles | `np.float32` |
+| Initial species IDs | `(N,)` | `np.uint64` |
+| Mesh vertices | `(V, 3)` for `V` vertices | `np.float32` |
+| Mesh face indices | `(F, 3)` for `F` triangle faces | `np.int64` |
+| Optional face normals | `(F, 3)` | `np.float32` |
+
+Fluid, Universe, and searcher read-back methods return owned host copies.
+Use the appropriate state setter to apply edits to the simulation. On CUDA,
+requesting an array transfers the requested data from device to host memory.
+The native renderer has a separate [Core buffer transfer
+path](interactive.md#rendering-and-lifetime).
+
+`Fluid.load()` and `Universe.load()` restore snapshots from a string or
+`pathlib.Path`. `Universe.from_geometry()` derives a grid from a shape.
+`TriangleMesh` accepts an OBJ path, triangle list, or vertex/index arrays.
+`Plane` accepts a normal and offset or a point and normal.
+
+## Registered modules
+
+Public modules follow the directory structure of `include/atlas/` and
+re-export the corresponding native classes and functions.
+
+| Public module | Registered API |
+|---|---|
+| `math` | Vectors, matrices, quaternions, constants, and free math functions |
+| `spatial` | Ray, hit results, AABB queries and transforms, BVH, LBVH, and SAHBVH |
+| `geometry` | Geometry queries, primitives, and meshes |
+| `sync`, `unit` | Pose transforms and moving geometry |
+| `material` | Material types, species classes, and MaterialDictionary |
+| `fluid`, `universe` | State owners, array access, creation, and snapshot loading |
+| `source`, `generator` | Emission sources and velocity/species generators |
+| `solver`, `codec` | DSMC kernels and solver, and the Knudsen codec |
+| `collider`, `sink` | Isothermal reflection and volume, surface, or tracing removal |
+| `system` | Simulation assembly, component access, persistence, and stepping |
+| `searcher` | Spatial hashing and host copies of search results |
+| `random`, `sampling` | Random engines, distributions, seeds, and sampling helpers |
+| `serialization` | Binary snapshot reading, writing, and state restoration |
+
+Nested paths such as `math.vector`, `math.matrix`,
+`spatial.bounding_volume_hierarchy`, `solver.dsmc`, and `solver.dsmc.kernel`
+expose the same registered types as their parents. Concrete classes such as
+`Sphere`, `Molecule`, `VolumeSource`, and `UniformGenerator` are Python
+subclasses of their umbrella type. For a constructed sphere,
+`type(shape) is Sphere` and `isinstance(shape, Geometry)` both hold.
+Operations specific to a leaf type, such as `IsothermalCollider.reflect()`
+and its accommodation coefficient, belong to that class.
+
+Core's template infrastructure (`core`, `buffer`, `container`, `memory`,
+`parallel`, and `scan`), device views, logging, and low-level kernel
+implementations are internal to the native side.
+
+### Math API
+
+| Type | Operations |
+|---|---|
+| `Bool3` | Default, copy, and component construction, writable components, component-wise `&`, `\|`, and `~`. Reduce with `all()`, `any()`, or `none()`. Implicit truth conversion raises `TypeError`. |
+| `Int3` | Component access, checked indexing (including negative indices), arithmetic, comparisons, extrema, and zeroing. |
+| `Float3` | Checked indexing, scalar and vector arithmetic, comparisons, dot and cross products, length, normalization, reflection, projection, and tangent queries. |
+| `Float3x3` | Nine writable components, flat or row/column indexing, arithmetic, determinant, transpose, inverse, and linear solves. `try_inverse()` and `solve()` return `None` on failure. |
+| `Quaternion` | Component, axis-angle, Euler, and matrix construction, writable components, indexing, arithmetic, normalization, interpolation, rotation, and matrix conversion. |
+
+Free math helpers include `dot`, `cross`, `clamp`, `normalized_or`,
+`orthonormal_basis`, `spherical_direction`, matrix operations, and
+`solve_quadratic`. Exported constants include `pi`, `SQRT_TWO`,
+`boltzmann_constant`, `gravity`, `eps`, `tol`, `far`, and `inf`. See the
+[math export list](../../bindings/python/atlas/math/__init__.py).
+
+## Building the module
+
+For native development, enable `ATLAS_PYTHON` and use a Python 3.9+ interpreter
+with development headers. From the repository root, configure the dependencies
+and build the TBB extension target.
+
+```bash
+git submodule update --init --recursive external/nanobind external/tinyobj external/protobuf
+cmake -S . -B build/tbb \
+    -DATLAS_DEVICE_SYSTEM=TBB \
+    -DATLAS_PYTHON=ON \
+    -DBUILD_TESTING=OFF -DATLAS_GOOGLE_TEST=OFF \
+    -DATLAS_BENCHMARKS=OFF \
+    -DATLAS_EXAMPLES=OFF \
+    -DATLAS_INTERACTIVE=OFF \
+    -DATLAS_INTERACTIVE_RENDERING=OFF
+cmake --build build/tbb --target atlas_python
+```
+
+The target produces the private `_core_tbb` extension (`_core_cuda` in a CUDA
+build). An importable package includes the public modules under
+`bindings/python/atlas`. An editable installation combines these components in the current Python environment.
+
+```bash
+python -m pip install -e .
+python -c "import atlas; print(atlas.math.Bool3)"
+```
+
+### Registration layout
+
+| Source | Responsibility |
+|---|---|
+| [module.cpp](../../bindings/python/atlas/module.cpp) | Defines the extension entry point, version, and native submodule registration order. |
+| [math/vector/bool3.h](../../bindings/python/atlas/math/vector/bool3.h) | Registers `Bool3` in `atlas::python::math::register_bool3`. Other types and functions have matching registration headers. |
+| [math/__init__.py](../../bindings/python/atlas/math/__init__.py) | Re-exports native names through `atlas.math`. The root package lazily resolves PascalCase exports. |
+| [CMakeLists.txt](../../bindings/python/atlas/CMakeLists.txt) | Builds the selected extension with an engine-specific nanobind domain. |
+| [_engine.py](../../bindings/python/atlas/_engine.py) and [_core.py](../../bindings/python/atlas/_core.py) | Validate and load the chosen extension once, then forward public imports. |
+
+To expose a type, add its registration header under the matching C++ module
+path, call it from `module.cpp`, and re-export its name in the module's
+`__init__.py`. Include the nanobind caster for each STL argument or return
+type. `System` uses an in-place `__init__` to consume move-only arguments
+once. Other owner constructors use `nb::new_` to return a native object
+as the requested Python subtype.
+
+`bindings/python/atlas/detail/array.h` handles NumPy transfers.
+`detail/ownership.h` retains native resources referenced by Geometry, Unit,
+Source, Collider, Sink, and System. State-name dispatch lives beside its
+owner in `fluid/fluid_state.h` and `universe/universe_state.h`. BVH, searcher,
+serialization, collider, and sink adaptations live in their feature directories.
+Source distributions include native sources and headers. Repository-root
+include patterns keep local CMake build trees out of release archives.
+Wheels contain the built extension and its Python modules.
+
+## Packaging a wheel and installing it later
+
+For a redistributable wheel, use the `wheel` Docker stage. It supplies
+scikit-build-core, nanobind, build, auditwheel, and patchelf. Initialize the
+submodules first because the build script compiles the mounted checkout.
+This command produces the CPU-only wheel. Omit `ATLAS_WHEEL_BACKENDS` to
+produce both wheel variants.
+
+```bash
+git submodule update --init --recursive \
+    external/nanobind external/tinyobj external/protobuf
+
+docker build --target wheel -t atlas-wheel .
+docker run --rm -v "$PWD":/workspace -w /workspace \
+    -e ATLAS_WHEEL_BACKENDS=TBB \
+    atlas-wheel -c 'bash scripts/build_wheels.sh'
+```
+
+| Wheel directory | Contents and requirements |
+|---|---|
+| `dist/tbb/` | The `_core_tbb` extension and its TBB runtime. Runs on the CPU without a GPU or driver. |
+| `dist/cuda/` | Both native extensions, built with the same Python interpreter. Selecting CUDA requires a GPU and matching host NVIDIA driver. Selecting TBB loads only the TBB extension. |
+
+The [wheel script](../../scripts/build_wheels.sh) builds TBB first, even for a
+CUDA-only output request. It passes the raw TBB extension to the CUDA build
+through `ATLAS_PYTHON_TBB_EXTENSION`. Direct CMake or scikit-build builds
+produce only the selected engine unless given this path. Both wheel variants
+share a distribution name. Install the combined CUDA wheel to make both engines
+available in one environment.
+
+The script uses auditwheel to repair the distribution and bundle runtime
+dependencies such as `libtbb` and, for CUDA, `libcudart`. The NVIDIA driver
+(`libcuda.so.1`) comes from the host. Nanobind's `STABLE_ABI` produces an
+`abi3` wheel on Python 3.12+ for that and later interpreters. Earlier Pythons
+use version-specific wheels, such as `cp311`.
+
+```bash
+python -m pip install dist/tbb/atlas_engine-*.whl
+python -c "import atlas; print(atlas.math.Bool3)"
+```
+
+For a local TBB wheel outside Docker, install the build tools and invoke the
+build frontend. This wheel uses the host's `libtbb` because it skips auditwheel
+repair.
+
+```bash
+python -m pip install "scikit-build-core>=0.10" "nanobind>=2.0" build
+python -m build --wheel -C cmake.define.ATLAS_DEVICE_SYSTEM=TBB
+```
+
+### Checking an installed wheel
+
+Run the binding suite in the environment containing the installed wheel.
+
+```bash
+python -X faulthandler -m unittest discover -s tests/python -v
+```
+
+Coverage includes constructor identity, module exports, state and snapshot
+lifetimes, native ownership after garbage collection, spatial queries,
+serialization, error handling, and deterministic steps. For a combined wheel,
+set `ATLAS_DEFAULT_ENGINE=tbb` and `ATLAS_DEFAULT_ENGINE=cuda` in separate
+runs. The parity test launches each engine in its own subprocess. See the
+[Python test guide](../../tests/python/README.md).
+
+---
+
+[← Logging](../atlas/logging/logging.md) · [Contents](../README.md) · [Interactive execution and rendering →](interactive.md)

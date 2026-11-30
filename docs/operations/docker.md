@@ -1,10 +1,10 @@
-# Docker Images
+# Docker images
 
-The root [`Dockerfile`](../../Dockerfile) organizes images by execution backend:
-TBB or CUDA. Each complete runtime contains Python, NumPy, the selected Atlas
-engine, examples, assets, native executables, and their graphics runtime
-libraries. Images are built from the current checkout. Local build commands use
-`atlas:*` tags; the publication workflow uploads backend/Ubuntu tags to GHCR.
+Use a TBB image for CPU simulations and a CUDA image for GPU simulations.
+Both runtime images contain Python, NumPy, one Atlas engine, native
+executables, examples, and mesh assets. A published image is ready to run.
+To include local source changes, build the corresponding target from the
+repository [Dockerfile](../../Dockerfile).
 
 ## Published images
 
@@ -24,7 +24,7 @@ use Ubuntu 22.04. A tag is available only after it has been published, and
 anonymous pulls require a public package.
 
 For workflow controls, permissions, and tag updates, see
-[releases.md](releases.md#docker-publication).
+[Docker publication](releases.md#docker-publication).
 
 ## Runtime images
 
@@ -46,22 +46,21 @@ docker build --target tbb -t atlas:tbb .
 docker build --target cuda -t atlas:cuda .
 ```
 
-Builds download Ubuntu packages, Python build dependencies, and CMake
-dependencies such as Abseil. These commands build the package; they do not run
-the Atlas test suites or simulation examples.
-
-Run the included DSMC example:
+The build downloads Ubuntu packages, Python build dependencies, and CMake
+dependencies such as Abseil. After the build, run the included DSMC example
+with the matching image.
 
 ```bash
 docker run --rm atlas:tbb python /opt/atlas/examples/python/01_cylinder/main.py
 docker run --rm --gpus all atlas:cuda python /opt/atlas/examples/python/01_cylinder/main.py
 ```
 
+### CUDA host setup
+
 CUDA execution requires a compatible NVIDIA driver on the host and the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-configured for Docker. The CUDA Toolkit (`nvcc`) is needed for local CUDA
-compilation, but Docker GPU access depends on the NVIDIA Container Toolkit,
-not on the host CUDA Toolkit.
+configured for Docker. The CUDA development image supplies nvcc for compilation.
+The host Container Toolkit exposes the GPU to the running container.
 The CUDA 13.4 image needs a driver compatible with CUDA 13.x; NVIDIA specifies
 an R615 or newer driver for new 13.4 features in its
 [release notes](https://docs.nvidia.com/cuda/archive/13.4.1/cuda-toolkit-release-notes/index.html).
@@ -97,29 +96,45 @@ repository's mesh assets are under `/opt/atlas/assets`. A shell is available
 with `docker run --rm -it atlas:tbb bash`.
 
 Each image sets `ATLAS_DEFAULT_ENGINE` to its installed engine. Changing that
-environment variable cannot add the other engine: use the corresponding image
-to switch backends. See [Python frontend](../frontends/python.md#default-engine) for the selection
-rules within a Python process.
+environment variable only changes which engine Python tries to load. Switch
+images when switching backends. See the [Python engine selection rules](../frontends/python.md#default-engine).
 
 ## Native executables
 
-Both runtime images provide `/opt/atlas/bin/atlas-interactive` and
-`atlas_example_interactive_00_template` and
-`atlas_example_interactive_01_cylinder`, and `atlas_example_interactive_02_intake`. Each example has its own configuration
-under `/opt/atlas/examples/interactive/<number_name>/config.json`. Their default
-command remains `python`; run a
-native executable explicitly when needed. `atlas-interactive` accepts JSONL
-without opening a display, although the runtime images also include its
-rendering support. A display is needed only for `render_open` or the example:
+Installed executables are on `PATH` under `/opt/atlas/bin`. The default
+container command starts Python. Choose a native executable to start an
+Interactive session or open an example window.
+
+| Executable | Input and behavior |
+|---|---|
+| `atlas-interactive` | Reads JSONL commands on stdin. Use `--config` to create a session on startup. A display is needed for `render_open`. |
+| `atlas_example_interactive_00_template` | Opens the template window using `00_template/config.json`. |
+| `atlas_example_interactive_01_cylinder` | Opens the cylinder window using `01_cylinder/config.json`. |
+| `atlas_example_interactive_02_intake` | Opens the traveling-wave case using `02_intake/config_2.json`. Its installed directory also contains `config_1.json` and the OBJ assets. |
+
+The configuration paths in the table are relative to `/opt/atlas/examples/interactive`.
+
+### Start a JSONL session
+
+To control a cylinder session from standard input, run
 
 ```bash
 docker run --rm -i atlas:tbb atlas-interactive \
     --config /opt/atlas/examples/interactive/01_cylinder/config.json
 ```
 
-The `atlas_example_interactive_01_cylinder` executable opens the native window. It needs the
-host display socket and display environment. For a local X11 session, a typical
-TBB invocation is:
+For an intake JSONL session, set the working directory to the installed intake
+directory so that the relative OBJ paths resolve. Select the case by filename.
+
+```bash
+docker run --rm -i -w /opt/atlas/examples/interactive/02_intake atlas:tbb \
+    atlas-interactive --config config_1.json
+```
+
+### Open an example window
+
+The cylinder executable needs the host display socket and display environment.
+A local X11 session can expose both to the TBB image with this command.
 
 ```bash
 docker run --rm -it \
@@ -174,8 +189,8 @@ will run the image. The architecture list affects build time and image size.
 | `dev` | Compatibility alias for `cuda-dev` |
 | `wheel` | CUDA development tools plus the wheel packaging/repair tools used by `scripts/build_wheels.sh` |
 
-These targets provide toolchains and accept mounted source code; they do not
-have Atlas preinstalled. Their entry point is Bash:
+These targets start Bash with a toolchain for building Atlas from a mounted
+checkout. Mount the source tree at `/workspace` when starting a container.
 
 ```bash
 docker build --target tbb-dev -t atlas:tbb-dev .
@@ -184,6 +199,10 @@ docker build --target cuda-dev -t atlas:cuda-dev .
 docker run --rm -it --gpus all -v "$PWD":/workspace atlas:cuda-dev
 ```
 
-Add GPU access only when running CUDA code. For CMake commands, see
-[build guide](../contributing/build.md); for producing redistributable wheels,
-see [Python packaging](../frontends/python.md#packaging-a-wheel-and-installing-it-later).
+Add GPU access when running CUDA code. The [native build guide](../contributing/build.md)
+covers CMake commands and the [Python packaging guide](../frontends/python.md#packaging-a-wheel-and-installing-it-later)
+covers redistributable wheels.
+
+---
+
+[← Testing Atlas](../contributing/testing.md) · [Contents](../README.md) · [Continuous integration →](ci.md)

@@ -1,29 +1,13 @@
 # Logging
 
-A small, header-first diagnostics facility: a set of stream-into factories
-(`atlas::warn()`, `atlas::info()`, `atlas::error()`, `atlas::debug()`) that emit
-one timestamped, source-located line per streaming expression, plus a
-throw-on-failure guard pair (`atlas::check` / `atlas::error_if`) that logs at
-`error` level and throws. It is not part of the `System::update()` step pipeline;
-it is a cross-cutting utility the runtime modules call from their host-side guard
-branches (e.g. the searcher when a per-cell count state is missing, the DSMC
-solver when a required view is incomplete). The whole feature is gated on
-`ATLAS_ENABLE_LOGGING`: when the macro is absent the header supplies
-same-spelling no-op stand-ins, so call sites never need an `#ifdef`.
+Use `atlas::info()`, `warn()`, `error()`, and `debug()` for host diagnostics.
+A streaming expression builds one timestamped line with its source location.
+Use `atlas::check()` or `error_if()` when a failed condition must throw.
+Those guards can throw even when logging output is disabled.
 
-## Files
+<a id="the-shape"></a>
 
-| File | Role |
-|---|---|
-| `include/atlas/logging/logging.h` | The entire public surface: `LoggingLevel`, the `Logger` RAII accumulator (and its `NullLogger` disabled twin), the `Logging` config facade, the level factories, `should_log` / `emit_log_line`, and the `ErrorIfProxy` / `check` / `error_if` guards with their `ATLAS_CHECK` / `ATLAS_ERROR_IF` macros. |
-| `src/atlas/logging/logging.cpp` | Out-of-line definitions compiled only under `ATLAS_ENABLE_LOGGING`: the file-scope stream pointers, threshold, and mutex; `should_log`, `emit_log_line`, `Logger::~Logger`, and the `Logging` setters. |
-
-The CMake wiring (`cmake/AtlasLibraries.cmake`) builds `atlas-logging` and adds
-`ATLAS_ENABLE_LOGGING` to `atlas-core` **only when `ATLAS_LOGGING=ON`** (the debug
-presets; the release presets set it `OFF`). Linking `atlas::core` then pulls in
-`atlas::logging` transitively.
-
-## The shape
+## Levels, line construction, and guards
 
 ### `LoggingLevel` — one enum, two roles
 
@@ -74,8 +58,9 @@ When `ATLAS_ENABLE_LOGGING` is undefined, the header instead defines a
 `NullLogger` whose `operator<<` discards everything, a `make_null_logger()`
 returning a shared `constexpr` instance, an all-no-op `Logging` class, and
 factory functions returning the null sink. Streamed *arguments are still
-evaluated* (their side effects run); only formatting and output are elided. This
-is the path the release presets compile.
+evaluated* (their side effects run); only formatting and output are elided. Select this behavior explicitly with
+`-DATLAS_LOGGING=OFF`. The debug-only check macros use a separate switch,
+`NDEBUG`, described below.
 
 ### `check` / `error_if` — log-and-throw guards
 
@@ -101,57 +86,30 @@ The `ATLAS_CHECK(cond)` / `ATLAS_ERROR_IF(cond)` macros expand to `check` /
 which type-checks but does not evaluate `cond`) when `NDEBUG` is defined. Note
 this gate is `NDEBUG`, *independent* of `ATLAS_ENABLE_LOGGING`.
 
-## Deliberately absent
+<a id="deliberately-absent"></a>
 
-- **No log-to-file, rotation, or async sink.** Emission is a locked, flushing
-  write to a raw `std::ostream*`. The redirection hook is `set_*_stream`; anything
-  richer is the consumer's stream to install.
-- **No `printf`-style or `std::format` API.** Formatting is `operator<<` into a
-  `std::stringstream`, i.e. whatever a type's `ostream` overload provides.
-- **No thread-safe `Logger` object.** Only the final emission is serialized; a
-  `Logger` is a single-expression temporary and is documented not to be shared.
-- **`should_log`'s pre-check is deliberately lock-free** (a plain read of
-  `s_level`); `emit_log_line` re-checks under the mutex so the visible decision
-  stays consistent. The fast path is meant to be cheap.
+## Stream ownership and synchronization
 
-## Not implemented
+The consumer can redirect output with `set_*_stream`. The installed stream must
+outlive its use by the logger. `Logger` accumulates text with `operator<<` for
+one expression. Each completed line is written and flushed under a mutex, so
+threads can emit separate lines without interleaving their text. Keep each
+`Logger` local to its expression. `should_log` checks the level before building
+a line, and `emit_log_line` checks it again under the mutex. The consumer's
+stream handles file output or any additional buffering.
 
-The facility is a general-purpose API, but the engine drives only a narrow slice
-of it. Of the four message levels, **only `warn` is ever emitted through its
-factory, and `error` only through the `check` guard** — `info` and `debug` are
-never produced anywhere in `include/`, `src/`, `tests/`, or `benchmarks/`.
-Everything below is a public extension point available to a library consumer, not
-dead code to be removed; nothing here is written to by engine code, and no test
-exercises it.
+<a id="extending"></a>
 
-Confirmed callers that *do* exist: `atlas::warn()` at
-`src/atlas/searcher/spatial_hashing_searcher.cu:170,178` and
-`src/atlas/solver/dsmc/dsmc_solver.cu:248,257,264`; `atlas::check<...>()` at 11
-sites across `spatial_hashing_searcher.cu`, `codec/knudsen_codec.cu`, and
-`universe/universe.cu`. Those two are live.
+<a id="not-implemented"></a>
 
-| What | Where | Evidence | Verdict |
-|---|---|---|---|
-| `atlas::info()` factory + `LoggingLevel::info` as a message level | `logging.h:212` | No caller in `include`/`src`/`tests`/`benchmarks` (only a comment mentions `atlas::info()` at `logging.cpp:217`). | Declared, never called — public API extension point. |
-| `atlas::debug()` factory + `LoggingLevel::debug` as a message level | `logging.h:245` | No caller anywhere. | Declared, never called — public API extension point. |
-| `atlas::error()` factory | `logging.h:234` | No caller anywhere. The `error` *level* is still reached, but only via `ErrorIfProxy::~ErrorIfProxy` (the `check` path), never through this `Logger` factory. | Declared, never called — public API extension point. |
-| `atlas::error_if()` + `ATLAS_ERROR_IF` macro | `logging.h:511`, `545` | No caller; every guard site uses `check` instead. | Declared, never called — public API extension point. |
-| `ATLAS_CHECK` macro | `logging.h:565` | No caller; the 11 guard sites call `atlas::check<...>()` directly, not the macro. | Declared, never called. |
-| `Logging` facade — `set_info_stream`, `set_warn_stream`, `set_error_stream`, `set_debug_stream`, `set_all_stream`, `set_level`, `mute`, `unmute` | `logging.h:132`–`202` | No `Logging::` call anywhere outside the module; no test constructs or configures it. Consequently the `off` threshold and the `mute()`/`unmute()` transitions are never exercised in-engine — `s_level` stays at its default `all`. | Declared, never called — the runtime-configuration surface for a library consumer. |
-| `NoopErrorProxy` | `logging.h:482` | Only reachable through `ATLAS_CHECK` / `ATLAS_ERROR_IF` under `NDEBUG`; since those macros have no callers, this type is never instantiated. | Exists so the disabled-macro path has a return type — latent, tied to the unused macros. |
-
-## Extending
+## Adding diagnostic output
 
 - **Emit at a new level from engine code.** Call the matching factory and stream
   into it: `atlas::info() << "resolved regime " << name;`. Nothing else is
-  required — the line appears whenever the global threshold admits that level,
-  and compiles to nothing in an `ATLAS_LOGGING=OFF` build. Emitting `info` or
-  `debug` is how you would give those currently-unused levels a producer.
+  required — the line appears when logging is enabled and the threshold admits its level.
 - **Redirect or silence output** (consumer side): install a stream with
   `Logging::set_all_stream(&my_stream)` or one of the per-level setters, and
   raise the bar with `Logging::set_level(LoggingLevel::warn)` (or `mute()`).
-  These are the intended entry points for the setters listed as never-called
-  above.
 - **Add a guarded precondition:** `atlas::check<SomeException>(cond) << "why";`.
   Pick the exception as the template argument (default `std::runtime_error`); the
   proxy logs at `error` and throws at the end of the full expression. Use the
@@ -162,3 +120,21 @@ sites across `spatial_hashing_searcher.cu`, `codec/knudsen_codec.cu`, and
   plus its `NullLogger` twin in the header. There is no `static_assert` guarding
   the ordering — keep the enumerators monotonically increasing by severity by
   hand.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/logging/logging.h](../../../include/atlas/logging/logging.h) | The entire public surface: `LoggingLevel`, the `Logger` RAII accumulator (and its `NullLogger` disabled twin), the `Logging` config facade, the level factories, `should_log` / `emit_log_line`, and the `ErrorIfProxy` / `check` / `error_if` guards with their `ATLAS_CHECK` / `ATLAS_ERROR_IF` macros. |
+| [src/atlas/logging/logging.cpp](../../../src/atlas/logging/logging.cpp) | Out-of-line definitions compiled only under `ATLAS_ENABLE_LOGGING`: the file-scope stream pointers, threshold, and mutex; `should_log`, `emit_log_line`, `Logger::~Logger`, and the `Logging` setters. |
+
+The CMake wiring (`cmake/AtlasLibraries.cmake`) builds `atlas-logging` and adds
+`ATLAS_ENABLE_LOGGING` to `atlas-core` **only when `ATLAS_LOGGING=ON`**. Both Debug and Release inherit this setting from the
+[base preset](../../../CMakePresets.json). Linking `atlas::core` then pulls in
+`atlas::logging` transitively.
+
+---
+
+[← Serialization](../serialization/serialization.md) · [Contents](../../README.md) · [Python bindings →](../../frontends/python.md)

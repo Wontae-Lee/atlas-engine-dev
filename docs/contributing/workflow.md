@@ -1,28 +1,40 @@
-# Contributing workflow
+# Contributing a change
 
-Atlas has three maintained consumption paths: native C++, Python, and native
-Interactive. A change should include the related API, documentation, and
-example updates so readers see one coherent behavior across those paths.
+Before editing, identify which component owns the behavior and which public API
+exposes it. Start with the [architecture overview](../architecture/overview.md) and the
+[Core module index](../atlas/README.md) or frontend guide for the code you plan
+to change. Native C++, Python, and Interactive share a computational Core.
+When a change crosses an API boundary, trace it from the caller through to the
+object that owns the data.
 
-## Preparing a change
+## What to document
 
-Start with the relevant [architecture](../architecture/overview.md) and
-[module](../atlas/) documentation, then compare it with the implementation.
-Preserve the dependency direction from frontends to Core and the TBB/CUDA
-backend contract. Keep the change focused; when a public API or ownership
-contract changes, describe its migration impact in the change summary.
+| Change | Update |
+|---|---|
+| Core API, ownership, or numerical behavior | The matching guide under [Core modules](../atlas/README.md). Include units, defaults, and migration steps for a breaking API change. |
+| Order of operations in `System::update()` | The [simulation pipeline](../architecture/simulation-pipeline.md). |
+| Responsibilities shared between components | The [frontend boundaries](../architecture/frontends.md) and the affected [Python](../frontends/python.md) or [Interactive](../frontends/interactive.md) guide. |
+| Example target, configuration, or entry point | The example README and the [examples index](../../examples/README.md). Check that each published command works with the documented version. |
 
-## Documentation and review
+When adding or moving a chapter, update the [handbook contents](../README.md)
+and the navigation links in the adjacent chapters. For a new Core module,
+also add its guide to the corresponding group in the [Core module index](../atlas/README.md).
 
-Each module under `include/atlas/` has a matching `docs/atlas/<module>/`
-document. Update it with intentional behavior or ownership changes. Update the
-[simulation pipeline](../architecture/simulation-pipeline.md) when phase order
-changes, and [frontend boundaries](../architecture/frontends.md) when ownership
-moves between components. The root README serves users; detailed design,
-toolchain, CI, and release information belongs in these guides.
+## Prepare the change for review
 
-Use the [coding style](coding-style.md) for source conventions, the
-[build guide](build.md) for supported configurations, and the
-[testing guide](testing.md) for suite layout and relevant validation. A review
-should distinguish checks configured in CI from checks actually completed for
-the change. Keep commits grouped by a coherent purpose when preparing a patch.
+Use the [coding style](coding-style.md) for implementation and examples. Refer
+to the [build guide](build.md) for toolchains and the [testing guide](testing.md)
+for checks relevant to your change. Report which backend and targets were
+actually checked. Group related changes together so a reviewer can follow the
+public behavior, implementation, and validation in one patch.
+
+## Repository instructions for coding agents
+
+[AGENTS.md](../../AGENTS.md) gives the repository rules and selects the skills
+for each task. The [shared task map](../../.agents/common-skills/AGENTS.md)
+covers reusable code and writing conventions. [Atlas-local skills](../../.agents/local-skills/)
+cover engine ownership, frontend integration, and example targets.
+
+---
+
+[← Interactive execution and rendering](../frontends/interactive.md) · [Contents](../README.md) · [Coding style →](coding-style.md)

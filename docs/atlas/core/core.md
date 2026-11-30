@@ -1,32 +1,13 @@
 # Core
 
-The core module is the shared machinery behind the engine's **tagged-union leaf**
-pattern. A concrete *umbrella* type (`Collider`, `Sink`, `Material`, `Codec`,
-`DsmcKernel`, `Geometry`, `Source`, …) owns a discriminant tag plus an anonymous
-`union` of self-contained *leaf* types, and dispatches every operation to
-whichever leaf the tag currently names. `DeviceVariant` and `HostVariant` are the
-two stateless dispatchers that manage that union — they place-construct, copy or
-move, destroy, and visit the active member by switching on the tag — so an
-umbrella never hand-writes a `switch` over its leaves. `macros.h` supplies the
-`ATLAS_HOST` / `ATLAS_DEVICE` / `ATLAS_ALL_DEVICE` execution-space qualifiers that
-decide *where* that dispatch is allowed to run.
+A tagged union stores one active concrete type, called a *leaf*, and an enum
+that identifies it. For example, a `Sink` can hold a surface, volume, or tracing
+sink. Atlas uses `DeviceVariant` and `HostVariant` to construct and visit these
+leaves. The class that owns the tag and union is called the *umbrella*.
 
-The whole reason there are two variants is one property of the parallel backend:
-under CUDA a `DeviceBuffer<T>` (`thrust::device_vector<T>`) has a **host-only**
-copy constructor. A trivially-copyable umbrella can therefore be byte-copied into
-a device lambda and dispatched inside a kernel — that is `DeviceVariant`. An
-umbrella whose leaves own a `DeviceBuffer` cannot be copied on the device at all,
-so it is held move-only and stays on the host — that is `HostVariant`.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/core/device_variant.h` | `DeviceVariant`, `DeviceVariantCase`, `DeviceTypeSwitch`, `DeviceTypeCase`, `type_tag`, `dependent_false_v`, `member_pointer_traits` — the host+device, copy-based dispatcher for trivially-copyable leaves |
-| `include/atlas/core/host_variant.h` | `HostVariant`, `HostVariantCase`, `host_member_pointer_traits`, `host_variant_dependent_false` — the host-only, move-based dispatcher for buffer-owning leaves |
-| `include/atlas/core/macros.h` | Execution-space qualifiers (`ATLAS_HOST`, `ATLAS_DEVICE`, `ATLAS_ALL_DEVICE`) and helper macros (`ATLAS_FORCE_INLINE`, `ATLAS_UNROLL`, `ATLAS_NODISCARD`, `ATLAS_MAYBE_UNUSED`, `RESTRICT`, `ATLAS_DEBUG`, `ATLAS_IF_DEBUG`) |
-
-All three are header-only; there is no `src/atlas/core/`.
+Select the dispatcher according to where the umbrella must run and what its
+leaves own. `macros.h` defines the `ATLAS_HOST`, `ATLAS_DEVICE`, and
+`ATLAS_ALL_DEVICE` qualifiers for these execution spaces.
 
 ## The storage contract
 
@@ -43,43 +24,29 @@ union, e.g. `DeviceVariantCase<SinkType::surface, &Sink::surface>`. The dispatch
 recovers the umbrella type and the leaf payload type from the pointer-to-member
 via `member_pointer_traits`, so it never needs those spelled out separately.
 
-`DefaultTag` (the third template parameter) is the fallback arm selected whenever
-an unrecognized tag is seen. It keeps every dispatch *total*: a corrupt or
-default-initialized `type` is folded back to a real arm rather than reading an
-inactive union member. The case for `DefaultTag` must therefore always be present
-in the list.
+`DefaultTag` is the third template parameter. Construction normalizes an
+unrecognized tag to this case, so the case must appear in the list. A query
+on an existing umbrella visits the member named by its stored tag. If that tag
+matches no case, `visit` returns the caller's fallback.
 
-## The decision rule
+<a id="the-decision-rule"></a>
 
-This is the one choice a new umbrella has to get right.
+## Choosing a dispatcher
 
-- **Every leaf is trivially copyable and owns no `DeviceBuffer`** → use
-  **`DeviceVariant`**. All its methods are `ATLAS_ALL_DEVICE`, so the umbrella can
-  be captured by value into a `__host__ __device__` lambda, stored in a
-  `DeviceBuffer<Umbrella>`, and dispatched inside a kernel. `DsmcKernel`, `Sink`,
-  `Collider`, `Material`, `Codec`, and `Geometry` are all `DeviceVariant`s.
-- **Some leaf owns a `DeviceBuffer` (is move-only)** → use **`HostVariant`**. Its
-  methods are `ATLAS_HOST` only and the lifecycle is move-based; the umbrella is
-  move-only and lives only on the host (typically behind a `…HostPtr`). `Source`
-  is a `HostVariant`.
+Use `DeviceVariant` when a kernel needs to capture or dispatch the umbrella.
+Its leaves must be trivially copyable and support device operations. `Sink`,
+`Collider`, `Material`, `Geometry`, and `DsmcKernel` satisfy this contract.
 
-What breaks if you pick wrong:
+Use `HostVariant` for a move-only umbrella that selects and invokes its leaf on
+the host. For example, `Source` and `Generator` leaves own backend buffers
+whose CUDA copy operations run only on the host. `Codec` also dispatches on the
+host. Its `KnudsenCodec` leaf is trivially copyable, so the leaf can be captured
+by its own allocation kernel.
 
-- **Buffer-owning leaf in a `DeviceVariant`.** `DeviceVariant` copies its leaves
-  (`copy_construct`, `assign`, and the `= default` copy members the umbrella
-  relies on). `thrust::device_vector`'s copy constructor is host-only, so the copy
-  the device-capturable value would require does not exist on the device — the
-  umbrella stops being trivially copyable and its `= default` special members
-  become ill-formed. It fails to compile, and that compile error *is* the check.
-- **Trivially-copyable leaf forced into a `HostVariant`.** It compiles, but you
-  have given up the entire point: the umbrella is now move-only and host-only, so
-  it can no longer be byte-copied into a device kernel. Anything downstream that
-  expected to capture it by value or store it in a `DeviceBuffer` breaks.
-
-The rule of thumb, stated in `buffer.md`: a `DeviceBuffer` is the thing a kernel
-may not capture, so any umbrella reachable inside a kernel must be a
-`DeviceVariant`, and any leaf that owns a `DeviceBuffer` forces its umbrella to be
-a `HostVariant`.
+The distinction affects where a caller can store the object. A `DeviceVariant`
+umbrella can travel by value in a `DeviceBuffer` or a device lambda. A
+`HostVariant` umbrella stays on the host and can pass pointers or copyable
+values to the kernels it launches.
 
 ## Operations
 
@@ -126,7 +93,9 @@ no pointer-to-member and no union. It maps tags to types with no object involved
 Use it when a caller needs the tag↔type mapping alone (e.g. to size a leaf or pick
 an enumerator from a type) without touching a live umbrella object.
 
-## The structural constraint (a real trap)
+<a id="the-structural-constraint-a-real-trap"></a>
+
+## Declaring the union and its dispatcher
 
 Forming a pointer-to-member such as `&Sink::surface` requires the umbrella type to
 be **complete**. But the umbrella's own constructors call *into* the variant
@@ -176,12 +145,12 @@ DsmcKernel::DsmcKernel() noexcept {
 }
 ```
 
-Putting the alias *before* the class, or defining the constructors in-class, is a
-compile error: the member pointer is formed against an incomplete type. A test
-file got this wrong and failed to compile, so the ordering is not cosmetic. The
-variant machinery is the reason the umbrellas look "inside-out" like this.
+Define the class before the alias so that pointers to its members refer to a
+complete type. Constructor bodies that use the alias follow its declaration.
 
-## HostVariant hazards
+<a id="hostvariant-hazards"></a>
+
+## Managing host leaf lifetimes
 
 The move-based lifecycle has sharper edges than the copy-based one, because the
 leaves own resources. The tests in `tests/atlas/core/host_variant_tests.cpp` pin
@@ -214,7 +183,9 @@ destroys-then-copies, but because its leaves are trivial there is no resource to
 leak — its only comparable hazard is that `construct` likewise assumes an inactive
 member.
 
-## Adding a leaf
+<a id="adding-a-leaf"></a>
+
+## Adding a variant case
 
 Adding a leaf to an existing umbrella (see `collider.md`, `sink.h`,
 `dsmc_kernel.h` for worked examples):
@@ -230,7 +201,22 @@ Adding a leaf to an existing umbrella (see `collider.md`, `sink.h`,
 5. **Add `static_assert(Concept…<NewLeaf>);`** so a missing method is a compile
    error, not a silent gap.
 
-For a *new umbrella* rather than a new leaf, first apply **the decision rule**
-above to pick `DeviceVariant` vs `HostVariant`, then follow the **structural
-constraint** layout: define the class with only declarations, write the variant
-alias after it, and define the constructors out of line.
+To add an umbrella type, [choose a dispatcher](#choosing-a-dispatcher) and
+[declare the class before its variant alias](#declaring-the-union-and-its-dispatcher).
+Define constructors that use the alias after that declaration.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/core/device_variant.h](../../../include/atlas/core/device_variant.h) | `DeviceVariant`, `DeviceVariantCase`, `DeviceTypeSwitch`, `DeviceTypeCase`, `type_tag`, `dependent_false_v`, `member_pointer_traits` — the host+device, copy-based dispatcher for trivially-copyable leaves |
+| [include/atlas/core/host_variant.h](../../../include/atlas/core/host_variant.h) | `HostVariant`, `HostVariantCase`, `host_member_pointer_traits`, `host_variant_dependent_false` — the host-only, move-based dispatcher for buffer-owning leaves |
+| [include/atlas/core/macros.h](../../../include/atlas/core/macros.h) | Execution-space qualifiers (`ATLAS_HOST`, `ATLAS_DEVICE`, `ATLAS_ALL_DEVICE`) and helper macros (`ATLAS_FORCE_INLINE`, `ATLAS_UNROLL`, `ATLAS_NODISCARD`, `ATLAS_MAYBE_UNUSED`, `RESTRICT`, `ATLAS_DEBUG`, `ATLAS_IF_DEBUG`) |
+
+All three are header-only; there is no `src/atlas/core/`.
+
+---
+
+[← Sampling](../sampling/sampling.md) · [Contents](../../README.md) · [Math →](../math/math.md)

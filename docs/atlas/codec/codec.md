@@ -1,27 +1,17 @@
 # Codec
 
-A codec decides, per cell, **which solver runs there**. It reads the universe's
-per-cell states and writes the decision into `UniverseAllocatedSolverState`,
-which `System::solve()` then dispatches on.
+A `Codec` selects the solver for each cell during the [allocation phase](../system/system.md#allocate).
+`KnudsenCodec` estimates a Knudsen number from the cell's particle count and
+writes the chosen solver index into `UniverseAllocatedSolverState`.
 
-`Codec` follows the same tagged-union leaf pattern as `Source` and `Generator`:
-because its leaf owns `DeviceBuffer` tables, the umbrella is a **`HostVariant`**
-(host-only, move-based), not a `DeviceVariant`.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/codec/codec.h` | `ConceptCodec` + `Codec` umbrella (`HostVariant`) |
-| `include/atlas/codec/codec_type.h` | `enum class CodecType { knudsen }` |
-| `include/atlas/codec/knudsen_codec.h` | `KnudsenCodec` leaf + `Builder` |
-| `src/atlas/codec/knudsen_codec.cu` | leaf + `Builder` implementation |
+The move-only `Codec` dispatches on the host through `HostVariant`. Its
+`KnudsenCodec` leaf holds the four representative scalars and split thresholds
+by value, so the allocation kernel can capture the leaf directly.
 
 ## `allocate`
 
-There is **one** operation, not a separate encode/decode pair — computing a
-cell's Knudsen number and bucketing it into a solver index happen in a single
-kernel, so the intermediate never needs to be stored.
+`allocate()` computes a Knudsen number and writes a solver index in the same
+kernel. The intermediate Knudsen number stays local to each cell's computation.
 
 ```cpp
 void allocate(const UniverseTemperatureState* temperature,
@@ -29,18 +19,14 @@ void allocate(const UniverseTemperatureState* temperature,
               UniverseAllocatedSolverState* allocated_solver) const;
 ```
 
-The universe states are passed in rather than reached through a `Universe`
-handle, so a codec leaf is self-contained and needs no `Fluid`, `Searcher`, or
-probe struct. A null argument, an empty split table, or a size mismatch between
-`number_particle` and `allocated_solver` makes the call a no-op.
-
-`temperature` is accepted but unused by `KnudsenCodec` — it is part of the
-operation's shape for leaves that need it.
+`KnudsenCodec` reads `number_particle` and writes `allocated_solver` in place.
+It returns immediately if either pointer is null, if the output is empty, or if
+the two buffers have different lengths. The `temperature` argument belongs to
+the shared codec interface. This leaf ignores it and accepts a null pointer.
 
 ## `KnudsenCodec`
 
-Every cell is processed; none is skipped. Two `__host__ __device__` member
-functions carry the physics, both reading the leaf's own state:
+Each grid cell uses the same two host/device functions and representative values.
 
 ```cpp
 float knudsen_number(float particle_count) const;   // uses the four representative scalars
@@ -104,8 +90,25 @@ public:
 `Codec` is **move-only** (copy is deleted) with move/destroy delegated to
 `HostVariant`. Construct from a leaf: `Codec c(KnudsenCodec::builder()…build());`
 
-## Adding a leaf
+<a id="adding-a-leaf"></a>
+
+## Adding a codec
 
 Add a `CodecType` value, a leaf header (implement `allocate`, add a `Builder`), a
 union member and a `HostVariantCase`. The `static_assert(ConceptCodec<…>)` in
 `codec.h` catches a missing or mistyped `allocate`.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/codec/codec.h](../../../include/atlas/codec/codec.h) | `ConceptCodec` + `Codec` umbrella (`HostVariant`) |
+| [include/atlas/codec/codec_type.h](../../../include/atlas/codec/codec_type.h) | `enum class CodecType { knudsen }` |
+| [include/atlas/codec/knudsen_codec.h](../../../include/atlas/codec/knudsen_codec.h) | `KnudsenCodec` leaf + `Builder` |
+| [src/atlas/codec/knudsen_codec.cu](../../../src/atlas/codec/knudsen_codec.cu) | leaf + `Builder` implementation |
+
+---
+
+[← Searcher](../searcher/searcher.md) · [Contents](../../README.md) · [Solver →](../solver/solver.md)

@@ -16,3 +16,6 @@
 [submodule "external/json"]
 	path = external/json
 	url = https://github.com/nlohmann/json.git
+[submodule ".agents/common-skills"]
+	path = .agents/common-skills
+	url = https://github.com/Wontae-Lee/common-skills.git

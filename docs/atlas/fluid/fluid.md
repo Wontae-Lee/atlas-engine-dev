@@ -1,23 +1,40 @@
 # Fluid
 
-The fluid module is the engine's **Lagrangian particle population**: a
-fixed-capacity, structure-of-arrays gas held in device memory. A `Fluid` owns the
-per-particle attribute *columns* (position, velocity, species, optional energy
-modes) plus the bookkeeping buffers used to drop dead particles. It is one half of
-the data model — the moving particles — with the fixed background grid living in
-the [universe module](../universe/universe.md). No solver touches a `Fluid`
-directly on the device; kernels reach its columns through a trivially-copyable
-*view* of raw device pointers (`FluidDsmcView`).
+`Fluid` owns a fixed-capacity population of moving particles. Each particle has
+the same index across the position, velocity, species, and optional state columns.
+The live particles occupy a prefix of those columns. During removal, `compact()`
+gathers the survivors into a new live prefix.
 
-## Files
+Solvers reach the columns through `FluidDsmcView`, a trivially copyable set of
+borrowed pointers. The [Universe](../universe/universe.md) owns the fields
+associated with grid cells.
 
-| File | Role |
-|---|---|
-| `include/atlas/fluid/fluid.h` | `Fluid` (the particle population) + `Fluid::Builder`; `FluidStateStore = TypeStore<FluidState>`; `FluidHostPtr` |
-| `include/atlas/fluid/fluid_state.h` | `FluidState` base + the seven column leaves (position/velocity/species + four optional) |
-| `include/atlas/fluid/fluid_view.h` | `FluidDsmcView` — device-capturable snapshot for the DSMC collision kernel |
-| `src/atlas/fluid/fluid.cu` | `Fluid` / `Builder` out-of-line definitions, including `compact()` |
-| `src/atlas/fluid/fluid_state.cu` | The leaf constructors and `size` / `compact` / `reset` overrides |
+## Construction
+
+Use the fluent `Fluid::Builder` (`with_buffer_size`, `with_particle_count`,
+`with_statistical_weight`, `with_materials`), whose `build()` / `make_host_unique()`
+validate the parameters (positive weight, initial count within capacity) and then
+let the `Fluid` constructor create the three mandatory columns. The builder also
+accepts initial live prefixes through `with_position`, `with_velocity`,
+`with_species`, `with_temperature`, and the three energy setters. Each supplied
+prefix must contain exactly `particle_count` values. Species IDs must index the
+attached material dictionary when one is present. The builder validates these
+relationships before copying the prefixes into the backend buffers.
+
+`Builder::validate()` checks staged values without allocating a Fluid.
+`build() const` invokes it, constructs mandatory columns, installs only supplied
+optional columns, and copies live prefixes to backend storage. The builder
+retains its staged host values, so it can build again. The returned
+`FluidHostPtr` owns the Fluid; device views only borrow its buffers.
+
+```cpp
+FluidHostPtr fluid = Fluid::builder()
+    .with_buffer_size(1 << 20)
+    .with_particle_count(0)
+    .with_statistical_weight(1.0e12f)
+    .with_materials(dictionary)
+    .make_host_unique();
+```
 
 ## The columns (`FluidState` leaves)
 
@@ -148,37 +165,28 @@ that may move a buffer — `compact()` (which resizes/rebuilds column storage),
 removing or replacing a column, or destroying the fluid — invalidates a
 previously gathered view, so re-gather it afterwards.
 
-## Construction
+<a id="see-also"></a>
 
-Use the fluent `Fluid::Builder` (`with_buffer_size`, `with_particle_count`,
-`with_statistical_weight`, `with_materials`), whose `build()` / `make_host_unique()`
-validate the parameters (positive weight, initial count within capacity) and then
-let the `Fluid` constructor create the three mandatory columns. The builder also
-accepts initial live prefixes through `with_position`, `with_velocity`,
-`with_species`, `with_temperature`, and the three energy setters. Each supplied
-prefix must contain exactly `particle_count` values. Species IDs must index the
-attached material dictionary when one is present. The builder validates these
-relationships before copying the prefixes into the backend buffers.
+## Related guides
 
-`Builder::validate()` checks staged values without allocating a Fluid.
-`build() const` invokes it, constructs mandatory columns, installs only supplied
-optional columns, and copies live prefixes to backend storage. The builder
-retains its staged host values, so it can build again. The returned
-`FluidHostPtr` owns the Fluid; device views only borrow its buffers.
-
-```cpp
-FluidHostPtr fluid = Fluid::builder()
-    .with_buffer_size(1 << 20)
-    .with_particle_count(0)
-    .with_statistical_weight(1.0e12f)
-    .with_materials(dictionary)
-    .make_host_unique();
-```
-
-## See also
-
-- [universe](../universe/universe.md) — the per-cell grid fields the same solvers
+- [Universe](../universe/universe.md) — the per-cell grid fields the same solvers
   read alongside the fluid columns.
-- [buffer](../buffer/buffer.md) — the `DeviceBuffer<T>` / `HostBuffer<T>` owning
+- [Buffer](../buffer/buffer.md) — the `DeviceBuffer<T>` / `HostBuffer<T>` owning
   containers every column is built on.
-- [solver](../solver/solver.md) — the DSMC solver that consumes `FluidDsmcView`.
+- [Solver](../solver/solver.md) — the DSMC solver that consumes `FluidDsmcView`.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/fluid/fluid.h](../../../include/atlas/fluid/fluid.h) | `Fluid` (the particle population) + `Fluid::Builder`; `FluidStateStore = TypeStore<FluidState>`; `FluidHostPtr` |
+| [include/atlas/fluid/fluid_state.h](../../../include/atlas/fluid/fluid_state.h) | `FluidState` base + the seven column leaves (position/velocity/species + four optional) |
+| [include/atlas/fluid/fluid_view.h](../../../include/atlas/fluid/fluid_view.h) | `FluidDsmcView` — device-capturable snapshot for the DSMC collision kernel |
+| [src/atlas/fluid/fluid.cu](../../../src/atlas/fluid/fluid.cu) | `Fluid` / `Builder` out-of-line definitions, including `compact()` |
+| [src/atlas/fluid/fluid_state.cu](../../../src/atlas/fluid/fluid_state.cu) | The leaf constructors and `size` / `compact` / `reset` overrides |
+
+---
+
+[← System](../system/system.md) · [Contents](../../README.md) · [Universe →](../universe/universe.md)

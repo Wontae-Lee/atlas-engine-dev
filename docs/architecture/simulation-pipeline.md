@@ -1,36 +1,41 @@
-# Simulation Pipeline
+# Simulation pipeline
 
-One `System::update()` performs six phases in a fixed order and then increments
-the step counter:
+A call to `System::update()` advances the simulation by one timestep. Particles
+emitted at the beginning of the step can collide, move, and leave the domain
+during that same step. The System increments its step counter after removal.
 
-```text
-emit -> search -> allocate -> solve -> advect -> remove
-```
+## Phases of one timestep
 
-The core performs no automatic reporting or CSV output.
+| Phase | Operation | Result used by later phases |
+|---|---|---|
+| 1. `emit` | Each Source appends particles to the live range. Its paired Generator fills their velocity and species. | Fluid contains the new particles as well as the survivors from the previous step. |
+| 2. `search` | The spatial hashing searcher classifies live positions by grid cell. | Sorted indices, cell ranges, and the per-cell `number_particle` field describe current membership. |
+| 3. `allocate` | The optional Codec reads cell temperature and particle count. | `allocated_solver` selects the solver for each cell. With no Codec the existing selections persist. |
+| 4. `solve` | Solvers run in order, using cell membership and particle velocity and species. | Collision updates affect particle velocities and solver-owned cell statistics. |
+| 5. `advect` | The System traces each particle's motion against the configured colliders. | Positions and reflected velocities are ready for sink evaluation. Collider Units advance after the particle traces finish. |
+| 6. `remove` | Sinks evaluate positions and velocities. The System marks survivors and compacts the particle columns. | The new live range and `particle_count()` are ready for the next step. |
 
-| Phase | Driven by | Reads | Writes |
-|---|---|---|---|
-| `emit` | paired `Source` and `Generator` | source state | position, velocity, species; grows `particle_count` |
-| `search` | `SpatialHashingSearcher` | position | sorted indices, cell ranges, `number_particle` |
-| `allocate` | optional `Codec` | temperature, `number_particle` | `allocated_solver` |
-| `solve` | ordered `Solver[]` | velocity, species, cell ranges | velocity and solver-owned cell statistics |
-| `advect` | `Collider[]` | position, velocity | position, velocity; advances collider Units |
-| `remove` | `Sink[]` | position, velocity | active flags, compacted columns, `particle_count` |
+## Why the order matters
 
-The order is part of the physics contract:
+Search includes newly emitted particles so the collision kernels see the current
+cell population. Allocation then supplies the cell's solver index before any
+solver runs. Compaction can reorder every particle column, so search indices
+computed before removal belong to that step's collision pass.
 
-- Search must precede solve because collision kernels consume current cell
-  membership.
-- Allocate must precede solve because solver indices select which solver owns a
-  cell.
-- Particle traces observe the colliders' start-of-step poses; collider Units
-  advance only after all particle advection completes.
-- Removal is last because compaction can reorder every particle column and
-  invalidate the searcher's indices.
+Moving boundaries also depend on this order. Source Units advance after
+emission, collider Units after all particle traces, and sink Units after
+removal. Every particle in the advection pass therefore sees the same
+start-of-step collider poses. For a sweep longer than the engine tolerance
+with no collision, the position advances by `velocity * dt`.
 
-A missing optional subsystem makes its phase a no-op. Source-spawn and
-sink-removal counters describe only the most recently completed phase; consumers
-own cumulative statistics and output cadence. See the
-[`System` module](../atlas/system/system.md) for phase-level behavior and
-persistence.
+## Reading a completed step
+
+Core exposes counts of particles spawned per source and removed per sink in
+the most recent step. Interactive samples them after `update()` returns,
+accumulates totals in the session, and passes both the sample and its statistics
+to the optional CSV writer. The [System reference](../atlas/system/system.md)
+covers individual phase methods and snapshot persistence.
+
+---
+
+[← Atlas architecture](overview.md) · [Contents](../README.md) · [Frontend boundaries →](frontends.md)

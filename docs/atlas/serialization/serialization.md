@@ -1,23 +1,13 @@
 # Serialization
 
-A protobuf-backed snapshot codec that captures a live `Fluid` or `Universe` to a
-binary file and rebuilds it later. It is not part of the `System::update()` step
-pipeline; it is a cross-cutting service the runtime calls when it wants to persist
-state — `System::save(directory)` writes one `fluid.bin` and one `universe.bin`
-per checkpoint. The design bridges three representations: the engine's
-host/device buffers, the generated protobuf messages (`atlas_snapshot.pb.h`), and
-the on-disk byte stream. Every device column is first pulled to the host, then
-blitted verbatim into a `RawBuffer` byte payload, so save/load is a plain
-`memcpy` with an element-count check rather than a per-element re-encode.
+`System::save(directory)` writes two protobuf snapshots under
+`time_step_<step>/`. `fluid.bin` holds the particle population and material
+table. `universe.bin` holds the grid and its cell fields.
 
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/serialization/protobuf_snapshot.h` | Public API: the `FluidBinarySnapshot` / `UniverseBinarySnapshot` host structs and the six free functions (`save_*`, `load_*`, `restore_*`) |
-| `src/atlas/serialization/protobuf_snapshot.cpp` | Protobuf parsing and encoding, material and state conversion, and the four `save_*` / `load_*` entry points |
-| `src/atlas/serialization/protobuf_restore.cu` | The two `restore_*` entry points: construct owners and upload decoded host buffers into device state |
-| `src/atlas/serialization/proto/atlas_snapshot.proto` | The proto3 wire schema, compiled by `protoc` into `atlas_snapshot.pb.{h,cc}` |
+Use `load_fluid_binary` or `load_universe_binary` to inspect a snapshot on
+the host. Use `restore_fluid` or `restore_universe` to reconstruct the
+corresponding Core object for the selected backend. To build a new `System` around those objects,
+supply the simulation policies and timestep separately.
 
 ## The wire schema (`atlas_snapshot.proto`)
 
@@ -29,8 +19,8 @@ only at fresh numbers so old snapshots keep parsing.
   independently of the engine's runtime float width. The codec narrows back to
   `float` on read (`read_vector3`) and widens on write (`set_vector3`).
 - **`RawBuffer`** — a flat, untyped byte blob for one device column:
-  `element_count` plus `bytes data`. The bytes are the raw little-endian element
-  array; the reader verifies `data.size() == element_count * sizeof(element)`
+  `element_count` plus `bytes data`. Array payloads copy the native element bytes.
+  For a nonempty array the reader verifies `data.size() == element_count * sizeof(element)`
   before reinterpreting.
 - **`Material`** — one `MaterialDictionary` entry: the `MaterialType`
   discriminant (`type`, as `int32`) plus every VHS/VSS property (`mass`,
@@ -46,8 +36,8 @@ only at fresh numbers so old snapshots keep parsing.
   `repeated Material materials` species table, and one `RawBuffer` per column
   (`positions`, `velocities`, `species`, `active`, `temperature`,
   `translational_energy`, `rotational_energy`, `vibrational_energy`). Each energy
-  state pairs its buffer with an explicit `includes_*_state` bool, because a
-  proto3 message field cannot distinguish "absent" from "present but empty". Tags
+  state pairs its buffer with an explicit `includes_*_state` flag so the
+  loader can restore an attached state even when its buffer is empty. Tags
   `6, 7` are `reserved` (the former MaterialProperty table and generator
   operators, no longer owned by the fluid).
 - **`UniverseStateKind`** enum + **`UniverseState`** message — one per-cell field.
@@ -152,12 +142,27 @@ The schema is versioned defensively:
   rejected on mismatch — there is no cross-version migration; an old version
   simply fails to load.
 - **`scalar_type`** guards element precision: only `SCALAR_FLOAT32` is produced or
-  accepted today, with `SCALAR_FLOAT64` reserved for a future build.
+  accepted. The schema also defines `SCALAR_FLOAT64`.
 - **`Vector3` is double-precision on the wire** so the file is independent of the
   engine's runtime float width.
 - **Field numbers are frozen**: `reserved 6, 7` in `FluidSnapshot` blocks reuse of
   retired tags, and the schema comment requires new fields to be added only at
   fresh numbers so old snapshots keep parsing.
 - **`includes_*` flags** on the fluid's optional states, and **omission from the
-  `states` list** on the universe, both encode "absent vs. present-but-empty" that
-  proto3 field presence alone cannot.
+  `states` list** on the universe, both preserve the distinction between a missing state
+  and an attached state with an empty buffer.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/serialization/protobuf_snapshot.h](../../../include/atlas/serialization/protobuf_snapshot.h) | Public API: the `FluidBinarySnapshot` / `UniverseBinarySnapshot` host structs and the six free functions (`save_*`, `load_*`, `restore_*`) |
+| [src/atlas/serialization/protobuf_snapshot.cpp](../../../src/atlas/serialization/protobuf_snapshot.cpp) | Protobuf parsing and encoding, material and state conversion, and the four `save_*` / `load_*` entry points |
+| [src/atlas/serialization/protobuf_restore.cu](../../../src/atlas/serialization/protobuf_restore.cu) | The two `restore_*` entry points: construct owners and upload decoded host buffers into device state |
+| [src/atlas/serialization/proto/atlas_snapshot.proto](../../../src/atlas/serialization/proto/atlas_snapshot.proto) | The proto3 wire schema, compiled by `protoc` into `atlas_snapshot.pb.{h,cc}` |
+
+---
+
+[← Scan](../scan/scan.md) · [Contents](../../README.md) · [Logging →](../logging/logging.md)

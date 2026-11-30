@@ -5,11 +5,9 @@ description: Modify Atlas Interactive configuration, commands, session execution
 
 # Atlas Interactive
 
-Read the repository [bootstrap](../../SKILL.md), then the task's relevant source
-and [Interactive guide](../../../docs/frontends/interactive.md). This skill covers
-the native frontend, not numerical algorithms inside Core.
-Apply the common [coding style](../atlas-coding-style/SKILL.md) before editing;
-this skill adds Interactive architecture and integration guidance.
+Use the [repository bootstrap](../../../AGENTS.md) for shared coding
+instructions. For changes to the native frontend, start with the owning code
+below and the [Interactive guide](../../../docs/frontends/interactive.md).
 
 ## Find the owner
 

@@ -1,22 +1,10 @@
 # Container
 
-The container module is the engine's two general-purpose storage vocabularies —
-one for the **device**, one for the **host** — that sit underneath other modules
-rather than at a step in the pipeline:
-
-- `Container<T, N>` is a fixed-size, inline, trivially-copyable array usable in
-  device code — Atlas's `std::array` replacement.
-- `TypeStore<Base>` is a host-only, type-keyed heterogeneous store — the map
-  `Fluid` and `Universe` use to hold their state objects and look them up by type.
-
-Both are header-only; there is no `src/atlas/container/`.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/container/container.h` | `Container<T, N>` + the `Container2`/`Container3`/`Container4` aliases + `TriangleContainer4` |
-| `include/atlas/container/type_store.h` | `TypeStore<Base>` — the type-indexed store of owned singletons |
+`Container<T, N>` stores a fixed number of elements inline. Device code can use
+it for small arrays such as a triangle's vertices. `TypeStore<Base>` owns
+objects by concrete type on the host. [Fluid](../fluid/fluid.md) and
+[Universe](../universe/universe.md) use it to register and retrieve state columns.
+Both containers are header-only.
 
 ## `Container<T, N>` — an inline, device-capturable array
 
@@ -135,28 +123,21 @@ owned `unique_ptr` elements are not copyable; moving transfers ownership of the
 whole map. It is **not thread-safe**; concurrent mutation and lookup must be
 externally synchronized.
 
-## Deliberately absent
+<a id="deliberately-absent"></a>
 
-- **`Container` does no bounds checking except in `at()`.** `operator[]`, the
-  named accessors, `begin()`/`end()`, and `data()` are all unchecked so they stay
-  device-callable; the throwing `at()` is the only validated, host-only accessor.
-- **`TypeStore` allows one value per type, not many.** Re-inserting the same type
-  replaces rather than appends; this is the whole point — it models a set of
-  per-type singletons, not a multimap.
-- **No device-side `TypeStore`.** RTTI and `unordered_map` rule out a device form;
-  state that a kernel must read is exposed instead through the trivially-copyable
-  `…View` structs the subsystems build from their stores.
+<a id="not-implemented"></a>
 
-## Not implemented
+## Access and ownership guarantees
 
-Both types are fully live. `Container` and its aliases back geometry
-(`TriangleContainer4` in the mesh buffers) and any inline fixed array in device
-code; `TypeStore` backs `FluidStateStore` and `UniverseStateStore` and is
-exercised through `Fluid`/`Universe`'s `…_state` methods and its own tests. There
-is no declared-but-unproduced, accepted-but-ignored, or stubbed surface in this
-module.
+Use `at()` on the host for a checked element lookup. `operator[]`, named
+accessors, iterators, and `data()` require a valid index or range and work in
+device code. In `TypeStore`, inserting a second value of the same type replaces
+the first. The host owns the RTTI-based lookup table. Subsystems expose the
+selected elements to kernels through their own trivially copyable views.
 
-## Extending
+<a id="extending"></a>
+
+## Adding an aggregate or stored state type
 
 - **A new fixed-size inline aggregate** is just a `Container<T, N>` (or a new
   `ContainerN` alias). Keep `T` trivially copyable if the container must reach the
@@ -168,4 +149,16 @@ module.
 - There is no `validate()` umbrella here — correctness is enforced by
   `static_assert`s (`Value` must derive from `Base`) and by the SFINAE on
   `Container`'s constructors and named accessors, all caught at compile time.
-</content>
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/container/container.h](../../../include/atlas/container/container.h) | `Container<T, N>` + the `Container2`/`Container3`/`Container4` aliases + `TriangleContainer4` |
+| [include/atlas/container/type_store.h](../../../include/atlas/container/type_store.h) | `TypeStore<Base>` — the type-indexed store of owned singletons |
+
+---
+
+[← Spatial](../spatial/spatial.md) · [Contents](../../README.md) · [Buffer →](../buffer/buffer.md)

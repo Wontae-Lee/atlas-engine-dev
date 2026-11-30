@@ -1,25 +1,17 @@
 # Sync
 
-`Sync` is a single rigid-body pose: the local-to-world transform of one body. It
-bundles a translation, an orientation quaternion, and the two cached rotation
-matrices derived from that quaternion (forward and its transpose-inverse) so that
-transforming a point, direction, or ray in either direction is a plain matrix
-multiply with no per-call quaternion conversion. Sync is not itself a step in the
-`System::update()` pipeline; it is the transform half of a [`Unit`](../unit/unit.md),
-which pairs it with a `Geometry`. Its transforms are exercised *inside* pipeline
-steps — the source step maps cached local emission points to world space
-(`SurfaceSource`/`VolumeSource`), the remove step maps world positions back to
-local for containment tests (`SurfaceSink`/`VolumeSink`), and `Unit::trace` pushes
-a world-space ray into a body's local frame before intersecting its geometry.
+`Sync` represents a rigid pose with a translation and an orientation quaternion.
+It caches both the rotation matrix and its transpose so point, direction, and
+ray queries can transform between local and world coordinates.
 
-## Files
+A [Unit](../unit/unit.md) pairs the pose with a shape. Sources map their cached
+sample points into world coordinates for emission. Sinks transform particle
+positions into the shape's frame for containment tests. Colliders transform
+particle rays into that frame for intersection.
 
-| File | Role |
-|---|---|
-| `include/atlas/sync/sync.h` | The `Sync` value type, its transform methods, and the nested host-side `Builder`; the `SyncHostPtr` / `SyncDevicePtr` aliases. |
-| `src/atlas/sync/sync.cu` | Out-of-line definitions of `Sync::builder`, `Builder::with_rigid_pose`, `Builder::validate`, `Builder::build`, and `Builder::make_host_shared`. |
+<a id="the-type-and-why-it-has-this-shape"></a>
 
-## The type and why it has this shape
+## Pose representation
 
 `Sync` is **not** a tagged-union module. There is one concrete type, no
 `DeviceVariant`/`HostVariant` umbrella and no leaves, because a pose has exactly
@@ -47,14 +39,16 @@ The two matrices are a cache derived from `orientation`. The invariant is that
 after any write to `orientation` you must call `rebuild_matrices()` to restore
 consistency. The setters (`set_orientation`, `set_pose`) and the constructor do
 this for you; the members are public so a caller that writes `orientation`
-directly can rebuild the cache itself — which is exactly what `Unit::rotate`
-does (`unit.h:204-206`: it left-multiplies the quaternion, renormalizes, then
-calls `_sync.rebuild_matrices()`).
+directly can rebuild the cache itself. `Unit::rotate` left-multiplies the
+quaternion, normalizes the result, and calls `set_orientation` to refresh both
+matrices.
 
 The inverse is stored as the plain transpose. That is only a valid inverse while
 the quaternion stays unit, so the whole design rests on the unit-quaternion
 assumption. The Builder rejects the zero quaternion but does **not** renormalize
-a non-unit one — see *Deliberately absent*.
+a non-unit one.
+
+<a id="not-implemented"></a>
 
 ### Transform API
 
@@ -82,42 +76,23 @@ arithmetic lives in `atlas::rotate_translate` / `rotate_subtract` / `rotate`
 identity (`_translation = 0`, `_orientation = (1,0,0,0)`), so a Sync can be built
 with no setter call. `validate()` throws `std::runtime_error` on a non-finite
 translation, a non-finite orientation, or the zero quaternion. `make_host_shared`
-returns a `SyncHostPtr`; every current caller (all tests and the cylinder
-example) uses `make_host_shared` and hands the result to `Unit::Builder::with_sync`,
-which dereferences it into a value copy (`unit.h:417`).
+returns a `SyncHostPtr` suitable for `Unit::Builder::with_sync`.
 
-## Deliberately absent
+<a id="deliberately-absent"></a>
 
-| Absence | Why |
-|---|---|
-| No renormalization of a non-unit quaternion | The Builder rejects only the zero quaternion (`sync.cu:35-41`); a slightly non-unit input is accepted as-is. The transpose-as-inverse identity assumes unit orientation, and repeated `Unit::rotate` steps renormalize themselves (`unit.h:204`), so the pose stays unit in practice without a per-build renormalize. |
-| No scale / non-uniform transform | A `Sync` is a rigid pose only — rotation plus translation. There is no scale component, which is why the inverse can be a transpose and every transform preserves length. |
-| No `make_host_unique` terminal | Only `make_host_shared` is provided; `Unit` holds poses by shared handle, so the unique-ownership terminal the other modules' builders expose is not needed here. |
+## Pose inputs
 
-## Not implemented
+Supply a normalized quaternion for a rigid rotation. The builder checks for
+finite components and rejects the zero quaternion. It stores the input
+orientation as supplied. Scale is outside the rigid transform represented by
+`Sync`.
 
-Everything below is **declared but never called** anywhere in `include/`, `src/`,
-`tests/`, or `benchmarks/`. None is dead in a harmful sense: they round out an
-otherwise-symmetric transform and mutation API. They are extension points, not
-oversights — but nothing in the engine reaches them today.
+`Unit::Builder::with_sync` accepts a host shared pointer and copies the pose.
+Later changes to that input object do not change the Unit.
 
-| What | Where | Evidence | Kind |
-|---|---|---|---|
-| `set_translation` | `sync.h:281` | No call site. `Unit::move` mutates `_sync.translation` directly instead (`unit.h:175`). | Declared, never called (extension point) |
-| `set_orientation` | `sync.h:291` | No call site. `Unit::rotate` writes `_sync.orientation` and calls `rebuild_matrices()` directly (`unit.h:204-206`) rather than going through this setter. | Declared, never called (extension point) |
-| `set_pose` | `sync.h:303` | No call site anywhere. | Declared, never called (extension point) |
-| `sync_dir_to_local` (out-param + value overloads) | `sync.h:164`, `sync.h:243` | No call site. The other three direction/point directions are used (`unit.h:243,247,248`, sink headers, source `.cu`), but world→local *direction* is never needed by any step. | Declared, never called (extension point) |
-| `sync_to_world(Ray)` (out-param + value overloads) | `sync.h:179`, `sync.h:255` | No call site. Only the inverse, `sync_to_local(Ray)`, is used — `Unit::trace` pushes a world ray into local space (`unit.h:243`); nothing pushes a local ray out to world. | Declared, never called (extension point) |
-| `SyncDevicePtr` alias | `sync.h:375` | The alias is referenced nowhere; `SyncHostPtr` is used throughout (tests, benchmark, `Unit::Builder::with_sync`). A device-side shared handle to a lone pose is never constructed — poses travel into device code by value inside a `Unit`. | Declared, never used (extension point) |
+<a id="extending"></a>
 
-Note the out-parameter point overloads (`sync_to_world(Float3, Float3&)` etc.)
-and `sync_dir_to_world`'s out-parameter form are *not* in this list: they have no
-external call site, but the value-returning overloads that are called delegate to
-them, so they are reached indirectly. `Sync` has no serialization or reporting
-of its own — a pose is persisted and restored as part of its owning `Unit`, so
-there is no "no-producer serialized state" case here.
-
-## Extending
+## Adding a transform
 
 - **Add a transform** (e.g. transform a plane or an AABB): add the out-parameter
   form plus a value-returning overload that delegates to it, annotate both
@@ -133,5 +108,17 @@ there is no "no-producer serialized state" case here.
   unit-quaternion assumption holding.
 - **Mutating the pose after build**: prefer the existing setters, or write
   `translation` / `orientation` directly and call `rebuild_matrices()` yourself
-  after touching `orientation` — the members are public precisely so device code
-  (`Unit::rotate`) can do this without a setter.
+  after touching `orientation` — the setter keeps both matrices in sync.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/sync/sync.h](../../../include/atlas/sync/sync.h) | The `Sync` value type, its transform methods, and the nested host-side `Builder`; the `SyncHostPtr` / `SyncDevicePtr` aliases. |
+| [src/atlas/sync/sync.cu](../../../src/atlas/sync/sync.cu) | Out-of-line definitions of `Sync::builder`, `Builder::with_rigid_pose`, `Builder::validate`, `Builder::build`, and `Builder::make_host_shared`. |
+
+---
+
+[← Geometry](../geometry/geometry.md) · [Contents](../../README.md) · [Unit →](../unit/unit.md)

@@ -1,26 +1,10 @@
 # Parallel
 
-`parallel` is the engine's backend-portable parallel-algorithm layer. Every kernel in the
-step pipeline — emit, search, allocate, solve, advect, remove — is expressed as a
-`parallel_for<ExecutionPolicy::device>` over a particle or cell index, capturing raw
-pointers by value into a `[=] ATLAS_ALL_DEVICE(...)` lambda. The header set turns those
-call sites into either a Thrust launch (`ATLAS_BACKEND_CUDA`) or a TBB loop
-(`ATLAS_BACKEND_TBB`) at compile time, chosen by an `ExecutionPolicy` template argument, so
-no caller ever names a backend. It sits underneath everything else: it is a leaf dependency
-with no dependencies inside the engine except `core/macros.h` and `memory/raw_pointer_cast.h`.
-
-## Files
-
-| File | Role |
-|---|---|
-| `include/atlas/parallel/parallel.h` | Umbrella header; pulls in `parallel_for`, `parallel_fill`, `parallel_sort`. Deliberately excludes `atomic.h`. |
-| `include/atlas/parallel/parallel_for.h` | `ExecutionPolicy` enum, `is_integral_index`, and the two `parallel_for` overloads (index range, iterator range). |
-| `include/atlas/parallel/parallel_fill.h` | `parallel_fill` — writes one value across a range. |
-| `include/atlas/parallel/parallel_sort.h` | `host_sort_by_key`, the `detail::` host lowering helpers, and `parallel_sort` / `parallel_sort_by_key`. |
-| `include/atlas/parallel/atomic.h` | `atomic_add` — one portable fetch-and-add for host and device. |
-
-There is no `src/atlas/parallel/`; the module is header-only, and every function is
-`ATLAS_FORCE_INLINE` because it is a thin compile-time dispatch over a backend primitive.
+Atlas uses `parallel_for` for per-particle and per-cell work. A kernel captures
+pointers to backend storage and applies the same operation at each index. The
+execution policy and the configured backend determine whether the operation runs
+sequentially, through TBB, or through Thrust. The module also provides fills,
+sorts, and atomic updates.
 
 ## `ExecutionPolicy` and the backend split
 
@@ -43,7 +27,9 @@ Because `device` still resolves to a host-thread run under TBB, every device lam
 engine is annotated `ATLAS_ALL_DEVICE` (`__host__ __device__` under CUDA, nothing under TBB)
 rather than `__device__`.
 
-## `parallel_for` — the workhorse
+<a id="parallel_for--the-workhorse"></a>
+
+## Dispatching work with `parallel_for`
 
 Two overloads, disambiguated by whether the first argument is integral (`is_integral_index`
 SFINAE):
@@ -100,6 +86,8 @@ memory (two full-length copies). Neither `std::sort` nor `tbb::parallel_sort` is
 equal keys may be reordered. The `bool Parallel` template argument (`P != serial`) picks
 `tbb::parallel_sort` vs `std::sort`.
 
+<a id="not-implemented"></a>
+
 ## `atomic_add`
 
 ```cpp
@@ -116,38 +104,19 @@ other memory. It is not aggregated into `parallel.h`; a translation unit that ne
 includes `atlas/parallel/atomic.h` directly. The primitive is currently exercised by its
 focused tests and remains available to backend-portable kernels.
 
-## Deliberately absent
+<a id="deliberately-absent"></a>
 
-- **No reductions, scans, or prefix-sum here.** Prefix sums live in the separate `scan`
-  module (`include/atlas/scan/exclusive_scan.h`); this module is intentionally just
-  for-each / fill / sort / atomic. A count-and-compact is expressed as a `scan` followed by
-  a `parallel_for` scatter, not a fused primitive.
-- **No `atomic_min` / `atomic_max` / CAS.** Only fetch-and-add is provided.
-- **No stable sort.** Both backends' sorts are unstable and the docs say so; the engine's
-  sort keys (cell ids) do not need a tie-break.
-- **No grain-size / block-size control.** TBB picks the grain and Thrust picks the launch
-  config; the engine does not tune them, consistent with the "easy, fast, large-domain"
-  goal.
+## Algorithm guarantees
 
-## Not implemented
+The loop and fill primitives operate over the supplied range. TBB chooses the
+grain size and Thrust chooses the launch configuration. The sort operations on
+both backends can reorder equal keys. The atomic primitive is fetch-and-add.
+For compaction, compute offsets with an [exclusive scan](../scan/scan.md) and
+scatter elements with `parallel_for`.
 
-Everything in this module compiles, but several declared surfaces are never reached by any
-caller in `include/`, `src/`, `tests/`, or `benchmarks/`. None is dead in a broken sense;
-each is an unused-but-valid extension point. Recorded, not proposed for deletion.
+<a id="extending"></a>
 
-| What | Where | Evidence | Verdict |
-|---|---|---|---|
-| `ExecutionPolicy::serial` | `parallel_for.h:28` | No call site anywhere passes `serial`; grep for `ExecutionPolicy::serial` outside `parallel/` returns nothing. Only `device` (32 call sites) and `host` (3, both in `bounding_volume_hierarchy/`) are ever selected. Every dispatch handles `serial` as the `else` arm, but it is never instantiated. | Extension point — the deterministic single-threaded arm exists for debugging/reproducibility but nothing requests it. |
-| `parallel_for` iterator-range overload | `parallel_for.h:102-130` | Every external `parallel_for` call passes an integer first argument (`0` or `std::size_t{0}`), selecting the index overload. No caller passes iterators. | Extension point — a valid API the engine never happens to use. |
-| `parallel_sort` (non-keyed) | `parallel_sort.h:145-159` | No `parallel_sort<...>` call site outside the module; only the umbrella include appears. The engine only ever needs the keyed variant (sort particle indices by cell id in the searcher). | Declared, never called. |
-| `host_sort_by_key` (public, host-pointer) | `parallel_sort.h:45-76` | Never called by name anywhere. It is reachable only *indirectly* through `detail::host_sort_by_key_range`, and only on the non-device path — i.e. on the TBB backend, or a hypothetical `host`/`serial` keyed sort. The one keyed-sort call site uses `device`, so under the CUDA backend it is never instantiated. | Reachable only on the host backend; unreachable under CUDA given current call sites. |
-| Keyed sort `host` / `serial` policies | `parallel_sort.h:178-192` | The sole `parallel_sort_by_key` caller (`spatial_hashing_searcher.cu:129`) passes `device`. The `host`/`serial` arms exist but no caller selects them. | Extension point / accepted-but-never-selected. |
-
-The `host` policy *is* genuinely used, but only for BVH construction
-(`sah_bvh.cu`, `lbvh.cu`) via `parallel_for<ExecutionPolicy::host>` — never for fill or
-sort. So `parallel_fill` and `parallel_sort*` are only ever exercised with `device`.
-
-## Extending
+## Adding a parallel primitive or execution policy
 
 - **A new parallel primitive** (e.g. `parallel_transform`, `atomic_min`): add a header
   beside the others, follow the same shape — a single `ExecutionPolicy P` template, an
@@ -163,3 +132,22 @@ sort. So `parallel_fill` and `parallel_sort*` are only ever exercised with `devi
   the backend. On the device the CUDA `atomicAdd` overload set decides what compiles; on the
   host `__atomic_fetch_add` requires a lock-free integral/pointer type. A type the backend
   does not support fails to compile at the call site rather than at a `static_assert`.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/parallel/parallel.h](../../../include/atlas/parallel/parallel.h) | Umbrella header; pulls in `parallel_for`, `parallel_fill`, `parallel_sort`. Deliberately excludes `atomic.h`. |
+| [include/atlas/parallel/parallel_for.h](../../../include/atlas/parallel/parallel_for.h) | `ExecutionPolicy` enum, `is_integral_index`, and the two `parallel_for` overloads (index range, iterator range). |
+| [include/atlas/parallel/parallel_fill.h](../../../include/atlas/parallel/parallel_fill.h) | `parallel_fill` — writes one value across a range. |
+| [include/atlas/parallel/parallel_sort.h](../../../include/atlas/parallel/parallel_sort.h) | `host_sort_by_key`, the `detail::` host lowering helpers, and `parallel_sort` / `parallel_sort_by_key`. |
+| [include/atlas/parallel/atomic.h](../../../include/atlas/parallel/atomic.h) | `atomic_add` — one portable fetch-and-add for host and device. |
+
+There is no `src/atlas/parallel/`; the module is header-only, and every function is
+`ATLAS_FORCE_INLINE` because it is a thin compile-time dispatch over a backend primitive.
+
+---
+
+[← Memory](../memory/memory.md) · [Contents](../../README.md) · [Scan →](../scan/scan.md)

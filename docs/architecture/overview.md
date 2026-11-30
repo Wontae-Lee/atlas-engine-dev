@@ -1,61 +1,55 @@
-# Atlas Architecture
+# Atlas architecture
 
-Atlas Core is a self-contained C++ computational engine under `include/atlas/`
-and `src/atlas/`. It owns physical state and advances that state; it has no
-Python, Interactive, rendering, JSON, or application-output dependency.
+A simulation has two kinds of state. Particles carry properties such as position
+and velocity as they move. The surrounding grid holds properties such as the
+number of particles and the solver assigned to each cell. Atlas Core owns both
+and advances them together in C++. Its public interfaces are in
+[`include/atlas/`](../../include/atlas/) and their implementations are in
+[`src/atlas/`](../../src/atlas/).
 
-## Roles
+## Who owns each part of a simulation?
 
-**Data owners** hold the canonical simulation state:
-
-- [`Fluid`](../atlas/fluid/fluid.md) owns fixed-capacity per-particle columns.
-  `particle_count()` selects the live prefix.
-- [`Universe`](../atlas/universe/universe.md) owns the spatial grid and per-cell
-  fields.
-
-Both use type-keyed state stores and expose typed state access.
-
-**Policies** implement interchangeable behavior: `Source`, `Generator`,
-`Collider`, `Sink`, `Codec`, and `Solver`. Most use the tagged-union leaf pattern
-described in [`Core`](../atlas/core/core.md), allowing compile-time-selected TBB
-or CUDA execution without virtual device dispatch.
-
-**The driver**, [`System`](../atlas/system/system.md), owns Fluid, Universe, the
-searcher, policies, and the fixed timestep. It is the only owner of the ordered
-step pipeline.
+| Component | Responsibility |
+|---|---|
+| [Fluid](../atlas/fluid/fluid.md) | Stores one fixed-capacity column per particle property. The first `particle_count()` entries in each column belong to live particles. |
+| [Universe](../atlas/universe/universe.md) | Owns the spatial grid and cell fields. Fluid and Universe both expose state by column type. |
+| Source, Generator, Collider, Sink, Codec, Solver | Define how particles enter, collide, leave, or are assigned to a solver. Most dispatch to concrete policies through [tagged unions](../atlas/core/core.md) on TBB and CUDA. |
+| [System](../atlas/system/system.md) | Owns the Fluid, Universe, searcher, policies, and timestep. A call to `update()` advances them through the [six simulation phases](simulation-pipeline.md). |
 
 ## Construction and validation
 
-Core builders own Atlas semantic and numerical validation. `Fluid::Builder`
-stages the initial live particle columns and checks their lengths, capacity,
-weight, and material indices. `Universe::Builder` derives the grid, checks its
-dimensions and cell count, and installs initial cell columns. Policy builders
-validate their own parameters where those builders define rules. Material leaves
-are direct value types; their dictionary builder checks that a dictionary is
-nonempty, but does not validate every physical property. `System::Builder`
-checks cross-object assembly:
-required Fluid and Universe, positive timestep, non-null solvers, and paired
-sources and generators. A successful build transfers the assembled objects to
-`System`; it also provisions solver-owned cell states.
+Build the particle state and the grid before assembling a System.
+`Fluid::Builder` checks the lengths of the initial live columns, particle
+capacity, statistical weight, and material indices. `Universe::Builder` derives
+the grid, checks its dimensions and cell count, and installs the initial cell
+columns. Each policy builder enforces the rules for its parameters. Material
+leaves are direct value types. The dictionary builder requires a nonempty
+collection but accepts material entries without checking every physical property.
 
-The Interactive [JSON decoder](../frontends/interactive.md) checks field shape,
-types, and required fields. Its `CoreFactory` (also aliased as `SystemFactory`)
-maps typed configuration to these same Core builders. It does not maintain a
-second numerical rule set. Builder exceptions become failed Interactive
-responses, so `validate` and `create` share construction semantics.
+`System::Builder` requires a Fluid, a Universe, a positive timestep, a non-null
+entry for each configured solver, and one generator per source. On success, the
+System takes ownership of the assembled objects and provisions the cell states
+its solvers require.
+
+Interactive reaches those builders through `CoreFactory`, also called
+`SystemFactory`. Its JSON decoder checks field types, shapes, and required
+fields. The factory translates the decoded configuration into builder calls.
+Both `validate` and `create` therefore report the same Core construction errors.
+See the [simulation configuration](../frontends/interactive.md#simulation-json).
 
 ## Ownership boundaries
 
-Builders transfer ownership into System. Host smart pointers keep policies and
-shared resources alive; backend buffers own simulation data. Device views and
-raw pointers alias those owners and must not outlive a resize, rebuild, or owner.
-Consumers read state through System's Fluid and Universe accessors and decide
-when to analyze, serialize, report, or render it.
+Host smart pointers keep policies and shared resources alive. Backend buffers
+own simulation data. A view or raw pointer borrows its owner's storage and is
+valid only while that storage stays in place. For example, a geometry view
+borrows the triangle and BVH buffers from a host-owned `TriangleMesh`. Its
+buffers live in host memory on TBB and in device memory on CUDA.
 
-For example, a `TriangleMesh` host owner keeps its BVH and triangle buffers
-alive while a geometry view refers to them. The CPU backend uses host buffers;
-the CUDA backend uses device buffers. The same ownership rule applies to both.
+Consumers access live state through the System's Fluid and Universe. Python and
+Interactive decide when to analyze, serialize, report, or render that state.
+Core's update loop runs independently of these decisions. See the
+[frontend boundaries](frontends.md) for ownership on the application side.
 
-Python and Interactive are sibling consumers, described in
-[frontend boundaries](frontends.md). Detailed module structure remains under
-[`docs/atlas/`](../atlas/).
+---
+
+[← Building Atlas](../contributing/build.md) · [Contents](../README.md) · [Simulation pipeline →](simulation-pipeline.md)

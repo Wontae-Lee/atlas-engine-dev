@@ -1,45 +1,19 @@
 # Source
 
-The source module **emits** new particles from a boundary `Unit`: it caches the
-accepted surface/interior sample points of the unit and writes them, transformed
-to world space, into a fluid position buffer.
+A `Source` appends positions to the [Fluid](../fluid/fluid.md) during emission.
+It samples a surface or volume once in its [Unit](../unit/unit.md)'s local
+coordinates and transforms those points at the current pose for each emission.
+The paired [Generator](../generator/generator.md) initializes velocities and
+species for the same particle slots.
 
-## Files
+<a id="why-hostvariant-not-devicevariant"></a>
 
-| File | Role |
-|---|---|
-| `include/atlas/source/source.h` | `Source` umbrella (`HostVariant`) + `ConceptSource` |
-| `include/atlas/source/source_type.h` | `enum class SourceType { surface, volume }` |
-| `include/atlas/source/surface_source.h` | `SurfaceSource` leaf + `Builder` |
-| `include/atlas/source/volume_source.h` | `VolumeSource` leaf + `Builder` |
-| `src/atlas/source/*.cu` | leaf `Builder` + cache build + spawn kernel |
+## Source ownership
 
-## Why `HostVariant`, not `DeviceVariant`
-
-Each source leaf **owns a `DeviceBuffer<Float3>` cache** of accepted local sample
-points (`std::vector` on TBB, `thrust::device_vector` on CUDA). Its copy/move/destructor are
-**host-only**, and `DeviceVariant`'s union machinery is `__host__ __device__`. If
-a `DeviceVariant` wrapped such a leaf, nvcc would instantiate the union
-construct/copy/destroy for the **device** and try to call `device_vector`'s
-host-only members there — emitting `#20014 "calling a __host__ function from a
-__host__ __device__ function is not allowed"`.
-
-`Source` therefore uses **`HostVariant`** (`core/host_variant.h`): the same tagged
-union, but with `ATLAS_HOST`-only members, so no device instantiation happens.
-It is host-side and move-only. (Verified: `DeviceVariant`+`device_vector` emits
-`#20014`; `HostVariant` emits none.)
-
-```cpp
-class Source {              // host-only, move-only
-    SourceType type;
-    union { SurfaceSource surface; VolumeSource volume; };
-    int  spawn(FluidPositionState* positions, std::size_t offset) const;  // visit → leaf
-    void advance(float dt);                                               // apply → leaf
-};
-```
-
-The special members (default/payload/move ctors, move-assign, destructor) and
-dispatch are all delegated to `SourceVariant` (a `HostVariant`).
+Each source owns a Unit and a cache of local sample points. On CUDA the cache is
+a `thrust::device_vector<Float3>` whose lifetime is managed on the host.
+`Source` therefore stores its leaf in a move-only `HostVariant`. Its `spawn`
+and `advance` methods dispatch to the selected leaf on the host.
 
 ### Leaf contract — `ConceptSource`
 
@@ -74,7 +48,27 @@ spawn kernel borrows its buffer during the call.
 
 ## Emission flow
 
-`System::emit()` loops over sources on the host; each `source.spawn(...)` and
-each generator (`generator.generate(...)`) launches its own device kernel. The
-host-side `HostVariant` dispatch is one `switch`/`visit` per source per step —
-negligible; all heavy work stays on the device.
+`System::emit()` visits source/generator pairs in their configured order. Each
+source appends as many positions as fit in the fluid's free slots. The paired
+generator initializes velocity and species for exactly those slots. When the
+buffer fills, subsequent sources emit zero particles for that step.
+
+After updating the live particle count, the system advances all source Units by
+`dt`. The next emission uses the new pose with the same local sample cache.
+If the fluid lacks a position state, the phase returns before emission or motion.
+
+<a id="files"></a>
+
+## Source files
+
+| File | Role |
+|---|---|
+| [include/atlas/source/source.h](../../../include/atlas/source/source.h) | `Source` umbrella (`HostVariant`) + `ConceptSource` |
+| [include/atlas/source/source_type.h](../../../include/atlas/source/source_type.h) | `enum class SourceType { surface, volume }` |
+| [include/atlas/source/surface_source.h](../../../include/atlas/source/surface_source.h) | `SurfaceSource` leaf + `Builder` |
+| [include/atlas/source/volume_source.h](../../../include/atlas/source/volume_source.h) | `VolumeSource` leaf + `Builder` |
+| [src/atlas/source/*.cu](../../../src/atlas/source) | leaf `Builder` + cache build + spawn kernel |
+
+---
+
+[← Unit](../unit/unit.md) · [Contents](../../README.md) · [Generator →](../generator/generator.md)

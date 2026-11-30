@@ -1,181 +1,139 @@
-# Coding Style
+# Coding style
 
-How to write code in Atlas Engine. These guidelines describe the writing
-discipline; the structural conventions that tie code to the architecture
-(the tagged-union leaf pattern, builders, backend portability, solver rules)
-live in the per-module docs under [`docs/atlas/`](../atlas/) — start with the
-framework overview in [architecture overview](../architecture/overview.md) and the pattern itself in
-[`atlas/core`](../atlas/core/core.md).
+The project's [.clang-format](../../.clang-format) defines whitespace and
+wrapping. The [Core module guides](../atlas/README.md) document the builders,
+dispatch, and ownership conventions used by each module.
 
-The guiding principle: write code that an experienced C++ programmer would
-immediately recognize, and that makes the algorithmic flow understandable at the
-call site.
+## Implementation and file layout
 
----
+Keep the steps of an algorithm visible at the call site. Put helpers beside
+the type that owns the behavior. Extract a helper when it has a distinct role,
+such as a kernel, builder, interaction, or policy. Give it a name that explains
+the operation.
 
-## 1. Scope of an Implementation
+Follow the nearest sibling module when laying out a class. Core headers use
+`#pragma once` and `.h` declarations. Definitions usually live in a matching
+`.cu` file under `src/atlas/`. A few host-only modules use `.cpp`. Keep
+header-inline device code and internal helpers in the owning module. The
+[Core primitives file map](../atlas/core/core.md) illustrates the pairing.
 
-- Keep each implementation focused on the behavior it is meant to provide.
-- Do not split work into many tiny helpers just to shorten individual
-  functions. A readable implementation makes the flow understandable at the call
-  site, not hidden behind indirection.
-- Keep code concise and direct: avoid unnecessary temporary variables and
-  redundant branches.
+## Names and declarations
 
----
+| Element | Convention |
+|---|---|
+| Types | Use `PascalCase`. Keep established domain acronyms such as `BVH`, `LBVH`, `SAHBVH`, and `AABB`. |
+| Functions and variables | Use `snake_case`. Private data members generally begin with an underscore. |
+| Counts | Use the suffix `_count` for methods, fields, and locals, as in `particle_count` and `species_count`. |
+| Function declarations | Place pointer and reference symbols next to the type. Put the function return type on the preceding line and indent with four spaces. |
 
-## 2. Structure and Organization
+Use the class context to keep names short. For example, `apply_collision`
+identifies the operation at the call site. When an algorithm has several steps,
+give each step a verb that describes its role. A public type, method, or header
+rename requires a migration plan.
 
-- Prefer patterns that experienced C++ programmers recognize: clear ownership
-  boundaries, direct control flow, cohesive classes, paired
-  declaration/definition files, and role-named helpers.
-- Follow the nearest sibling module's organization before inventing a new
-  layout.
-- Keep helper types close to the owner they support. Split a helper into its
-  own type only when the role is substantial and clearly named — a kernel,
-  builder, interaction, or policy.
-- Match the file and module conventions (`#pragma once`, `.h` declarations
-  with `src/atlas/**/*.cu` definitions — a couple of host-only modules use
-  `.cpp` — header-inline device code, internal
-  helpers kept in the module's own namespace next to their owner). Each module
-  doc's "Files" section shows the pairing; see
-  [`atlas/core`](../atlas/core/core.md).
+## Class layout
 
----
+Order member functions by role. Start with constructors and the destructor,
+follow with the core operations, and finish with setters and getters. Follow
+the nearest sibling for member storage. Otherwise group members by type in
+the order `bool`, integer, floating-point, `HostBuffer<T>`, then
+`DeviceBuffer<T>`.
 
-## 3. Naming
+### Construction and numeric settings
 
-- Prefer concise class and function names, but optimize for readable control
-  flow over raw name length.
-- Keep member function names short and natural when the class context already
-  supplies meaning. Prefer `apply_collision` over over-explicit names such as
-  `accept_and_scatter_pair` or `particle_index_at_offset`.
-- Make each algorithmic step distinguishable by name. Avoid near-duplicate
-  names that differ only by a generic suffix or a repeated verb (for example
-  `execute_*_trial` vs `execute_*_pair`) when more specific step names would
-  make the call flow easier to scan.
-- Name a count of things `<noun>_count` (`cell_count`, `particle_count`,
-  `species_count`, `property_count`). Do not spell it `number_of_<noun>` or
-  `num_of_<noun>` — the `_count` suffix is the single house form, on methods,
-  fields, and locals alike.
-- Spell a well-known domain acronym directly in the type name rather than
-  expanding it: `BVH`/`LBVH`/`SAHBVH`, `AABB`. An all-caps acronym type is
-  preferred over a long expanded spelling (`BoundingVolumeHierarchy`) when the
-  acronym is what the code, files, and call sites already use everywhere else.
-- A public rename of a type, method, or header is a breaking change and needs a
-  migration plan.
+Supply known initial values to the constructor or existing builder. When adding
+a configurable field, follow it through the object member, constructor, builder
+setter and storage, validation, and `build()`. Preserve the builder's documented
+reuse or reset behavior. If zero or false is a valid setting and absence changes
+behavior, represent absence explicitly with `std::optional<T>`.
 
----
+For motion and single-precision geometry use `float`, matching literals such as
+`0.5f`, and existing constants and pose operations. Counts, indices, seeds,
+and interface values keep their own types. Use an explicit conversion at the
+boundary where it is required. See [Unit construction](../../src/atlas/unit/unit.cu)
+and [math constants](../../include/atlas/math/constants.h).
 
-## 4. Class Member Order
+## Control flow and state ownership
 
-- Order member functions as: constructors/destructor, the class's core
-  functions, setters, then getters.
-- Order member variables by type when no nearer sibling layout is more
-  specific: `bool`, integer, floating-point, `HostBuffer<T>`, then
-  `DeviceBuffer<T>`.
+Place validation where the object owns the contract. A guard may update state
+owned by its algorithmic step. Shared solver, universe, fluid, and searcher
+state must be changed by the step responsible for it. If an algorithm repairs
+state by resetting, zeroing, or clamping a value, make that behavior explicit.
 
----
+Review changes to solver behavior, memory layout, and ownership in the context
+of the [solver phase that uses the data](../atlas/solver/solver.md). Remove
+temporary logging, assertions, counters, timing code, and instrumentation-only
+fields before merging.
 
-## 5. Control Flow and Robustness
+## Core documentation
 
-- Add guards and fallback paths where the public contract or algorithm requires
-  them. Keep diagnostic-only state and debug scaffolding out of production code.
-- Invalid states should fail at their owning boundary. If an algorithm repairs
-  state by resetting, zeroing, or clamping, make that behavior explicit.
+New and changed code under `include/atlas/` and `src/atlas/` carries English
+Doxygen documentation.
 
----
+### Declaration and member comments
 
-## 6. State Mutation
+Document public and protected functions, free functions, types, concepts,
+enumerators, macros, template parameters, and data members. Select the Doxygen
+tags that explain the declaration, including `@brief`, `@param`, `@tparam`,
+`@return`, `@throws`, `@note`, `@warning`, and `@see`.
 
-- A guard branch updates only the state owned by its own algorithmic step.
-- Guard branches should not mutate shared solver, universe, fluid, or searcher
-  state owned by another step.
-- Solver code is performance-sensitive; changes to behavior, memory layout, or
-  ownership need focused review. See
-  [`atlas/solver`](../atlas/solver/solver.md).
-
----
-
-## 7. Comments
-
-Everything under `include/atlas/` and `src/atlas/` is documented. New code
-there carries English documentation too.
-
-### Form
-
-- Multi-line documentation uses `/** ... */`. Not `///` blocks, not `/*! */`.
-- A one-line note trailing a data member or an enumerator uses `///<`; a
-  one-line note preceding a declaration uses `///`.
-- Inside a function body, use `//`.
+Use `/** ... */` for multiline documentation. A one-line note preceding a
+declaration uses `///`. A trailing note on a member or enumerator uses `///<`.
+This constructor comment describes the coordinate frame and what happens to
+its arguments.
 
 ```cpp
 /**
- * @brief Sorts particles into the grid and records each cell's occupancy.
+ * @brief Constructs a static Unit from a geometry and a pose, with no kinematics.
  *
- * Rebuilds every array from scratch; there is no cached-result short circuit,
- * because a stale index fails silently.
+ * The resulting body has no velocity or acceleration, so @ref update leaves
+ * it fixed. Both arguments are moved in.
  *
- * @param positions      Particle positions. A null state makes the call a no-op.
- * @param number_particle Optional output. Only the DSMC solver and the Knudsen
- *                        codec read it; a null or mis-sized state warns and is skipped.
- * @param particle_count Number of live particles.
- * @throws std::runtime_error when the grid was never configured.
+ * @param geometry The collision shape, in its local frame.
+ * @param sync     The local-to-world pose to place it at.
  */
 ```
 
-### What to document
+Describe units, valid ranges, and the meaning of null arguments or zero
+counts. For views and buffers, give the owner and lifetime. For shared
+host/device functions, identify where execution is valid. The [Unit
+declarations](../../include/atlas/unit/unit.h) show how these details fit
+alongside the constructors and accessors.
 
-Every public and protected member function, free function, class, struct, enum
-and enumerator, concept, macro, template parameter, and data member.
+### Algorithm comments
 
-Use `@brief`, `@param`, `@tparam`, `@return`, `@throws`, `@note`, `@warning`,
-`@see`.
+Inside functions, use `//` to explain phase boundaries, host/device transitions,
+numerical guards, and compiler workarounds. Document deliberate physical
+approximations and default values where someone implementing the equation
+would expect a different result. Examples include the dropped NTC remainder,
+the `1.0f` fallback for absent Solid properties, and the bounds check where a
+species ID selects the destination of an atomic write.
 
-### What to say
+## Backend portability
 
-A `@brief` that restates the function's name is worse than nothing — it costs a
-reader a line and teaches them to skip the next one. Document what the signature
-cannot show:
+Use `DeviceBuffer<T>`, `HostBuffer<T>`, `device_shared_ptr<T>`, and
+`parallel_for<ExecutionPolicy>(...)` in shared code. Give device-reachable
+code the attributes defined in `core/macros.h`. Where backend-specific code
+is necessary, use the configured `ATLAS_BACKEND_CUDA` or `ATLAS_BACKEND_TBB`
+boundary. CMake defines exactly one. See the [architecture overview](../architecture/overview.md)
+and the [toolchain selection](build.md#select-a-toolchain).
 
-- units, valid ranges, and what a null argument or a zero count does;
-- who owns the memory, and how long a view's pointers stay valid;
-- whether the code runs on the host, on the device, or both;
-- **why the shape is what it is** — a `HostVariant` because the leaf owns a
-  `DeviceBuffer`; a member public only because nvcc rejects an extended
-  `__host__ __device__` lambda in a private member function; a cached `AABB`
-  because recomputing it per particle per collider is the inner loop.
+## Runnable examples
 
-Inside a function body, comment the *why*, never the *what*. The step that
-deserves a comment is the one a reader would otherwise mistake for a bug: an
-algorithm's phase boundary, a host/device transition, a numerical guard, an nvcc
-workaround.
+Use [the intake example](../../examples/interactive/02_intake/main.cpp) as the
+writing standard for every example frontend. Keep settings, construction,
+execution, and cleanup visible in source order in the language's entry point.
+Place a short comment above a stage when readers need to understand its
+purpose, units, or ordering. Use supported JSON fields in Interactive, Core
+builders in C++, and the Python binding's public API in Python.
 
-### Deliberate simplifications
-
-The engine targets large domains and skips fine physical detail on purpose. When
-a simplification is deliberate, say so, or the next reader will "fix" it. The
-dropped NTC remainder, `Solid`'s absent properties returning `1.0f`, and the
-missing species-id bounds check on kernel reads are all choices, not oversights.
-Note that the bounds check *is* kept where the species id indexes an atomic
-write, since an out-of-range write corrupts memory rather than just reading junk.
-
----
-
-## 8. Instrumentation
-
-- Remove temporary logging, counters, assertions, probes, timing code, and
-  instrumentation-only fields before merging production code.
+Keep one-use setup, case selection, and reporting simple. Add a CLI, progress
+display, or exception wrapper when that behavior is part of the requested
+example. The existing C++ and Python template and cylinder programs still
+accept step counts. Their READMEs describe those commands for running the
+current versions. See the [examples index](../../examples/README.md) for the
+available cases and targets.
 
 ---
 
-## 9. Backend Portability
-
-- Prefer the shared abstractions — `DeviceBuffer<T>`, `HostBuffer<T>`,
-  `device_shared_ptr<T>`, and `parallel_for<ExecutionPolicy>(...)` — over
-  backend-specific code. Keep backend paths behind `ATLAS_BACKEND_CUDA` /
-  `ATLAS_BACKEND_TBB` (defined by CMake; exactly one is present), and give
-  device-reachable code the right attributes from `core/macros.h`.
-- The core ownership model is in the
-  [architecture overview](../architecture/overview.md); backend and toolchain
-  switches are in [`build.md`](build.md).
+[← Contributing a change](workflow.md) · [Contents](../README.md) · [Testing Atlas →](testing.md)

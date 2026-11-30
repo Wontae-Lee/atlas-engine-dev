@@ -1,63 +1,47 @@
-# Releases and Publication
+# Releases and publication
 
-Start a release from **Actions → Release → Run workflow** on `main` and enter
-the new `X.Y.Z` version. The workflow validates the request, runs Core and
-Python CI, bumps and commits release metadata, creates the `vX.Y.Z` tag, and
-publishes Python packages, Docker images, and the GitHub Release.
+A release starts on `main` and publishes one version to PyPI, GHCR, and GitHub.
+The [Release workflow](../../.github/workflows/release.yml) checks the selected
+commit before it changes the repository. Both publication jobs use the commit
+identified by the new tag.
 
 ## Release version and metadata
 
-The release version has three authoritative representations:
+Choose a new `X.Y.Z` greater than the current version. The selected commit
+must be the latest on `main`, and the tag `vX.Y.Z` must be available. Before
+dispatch, the following three fields must agree on the current version.
 
-- root `project(... VERSION ...)` in [`CMakeLists.txt`](../../CMakeLists.txt),
-- `[project].version` in [`pyproject.toml`](../../pyproject.toml),
-- `version` in [`CITATION.cff`](../../CITATION.cff).
-
-The release workflow runs this command only after both CI workflows pass:
-
-```bash
-python scripts/bump_version.py X.Y.Z
-```
-
-The script accepts only strict `X.Y.Z` versions. It updates these three files,
-sets `date-released` to the current date, removes the previous release-specific
-`doi:` from `CITATION.cff`, and verifies that all versions match. The README
-links to `CITATION.cff` without embedding a release version or release DOI; its
-concept DOI remains unchanged. Missing or ambiguous fields cause a failure; a
-failed write or verification restores the original files. The script also
-rejects the already-current version so it cannot remove that release's DOI by
-mistake. The workflow commits the result; the script itself does not commit,
-tag, push, or publish an artifact.
-
-The CMake Python binding uses `SKBUILD_PROJECT_VERSION` during package builds
-and otherwise inherits the root `PROJECT_VERSION`; it has no independent Atlas
-version literal. Wheel builds therefore report the package version, while
-ordinary CMake builds report the root project version.
-
-The release request must name a version newer than the current metadata. It
-must start from the latest `main` commit, and `vX.Y.Z` must not already exist.
-Do not restore an older release DOI while preparing a new version because the
-new archive DOI does not exist yet.
+| File | Version field | Use |
+|---|---|---|
+| [CMakeLists.txt](../../CMakeLists.txt) | `project(... VERSION ...)` | Project version for ordinary CMake builds, including native-built bindings. |
+| [pyproject.toml](../../pyproject.toml) | `[project].version` | Python package version. Wheel builds pass it to CMake as `SKBUILD_PROJECT_VERSION`. |
+| [CITATION.cff](../../CITATION.cff) | `version` | Version cited for this release. |
 
 ## Run the release
 
-Select `main`, enter `X.Y.Z`, and start the workflow. Its Core and Python CI
-jobs run against the selected commit before any version change. When they pass,
-the workflow runs `bump_version.py`, commits the three metadata files, and pushes
-the new commit and lightweight `vX.Y.Z` tag together. If `main` moves during
-the run, the push fails instead of publishing an older commit. Repository
-branch rules must allow the Actions token to push this release commit.
+1. Open **Actions → Release → Run workflow**, select `main`, and enter the new
+   `X.Y.Z` version.
+   The workflow checks the selected commit and version, then runs Core and
+   Python CI against that commit.
+2. After both checks pass, the workflow runs `python scripts/bump_version.py X.Y.Z`. It
+   pushes the release commit and lightweight `vX.Y.Z` tag together. If `main`
+   advances during the run, the atomic push fails. Repository rules must permit
+   the Actions token to push the release commit.
+3. The package and image jobs check out the new release commit. They build
+   the distributions for PyPI and the images for GHCR.
+4. Once both publications succeed, the workflow creates a GitHub Release
+   with generated notes. Edit the notes on GitHub if needed. For the archive
+   DOI, follow [Zenodo and citation](#zenodo-and-citation).
 
-The Python distribution and Docker image jobs then check out the new release
-commit, rather than the commit that started the workflow. The workflow uploads
-the Python artifacts to PyPI and publishes the checked Docker images to GHCR.
-When both finish successfully, it creates a GitHub Release with generated
-release notes. Those notes can be edited on GitHub after publication. The
-workflow does not contact Zenodo or write a release DOI.
+The [version script](../../scripts/bump_version.py) updates the three fields,
+sets `date-released` in `CITATION.cff`, and clears the previous release's DOI.
+It rejects a repeated version or ambiguous metadata. If writing or verifying
+the update fails, it restores the original files. The workflow owns the commit,
+tag, and push.
 
-If publication fails after the commit and tag have been pushed, those Git refs
-remain. Resolve the failed publisher and complete the remaining publication
-manually; do not try to bump the same version again.
+If publication fails after the atomic push, the release commit and tag remain
+available. Use that commit to finish the failed publication and create the
+GitHub Release once both publishers have succeeded.
 
 ## Python publication
 
@@ -67,7 +51,7 @@ for the configured CPython versions with cibuildwheel, checks their metadata,
 and uploads both artifact groups. Its manual `publish` input can publish them
 to PyPI through trusted publishing when dispatched from `main`.
 
-Configure PyPI Trusted Publishers for both entry-point workflows:
+In PyPI, configure a Trusted Publisher for each entry-point workflow.
 
 | Field | Manual publication | Release workflow |
 |---|---|---|
@@ -94,23 +78,17 @@ manually dispatched `release.yml` after its version check.
 
 ## Docker publication
 
-[`publish-docker.yml`](../../.github/workflows/publish-docker.yml) builds four
-independent `linux/amd64` runtime images:
-
-```text
-TBB  / Ubuntu 22.04
-TBB  / Ubuntu 24.04
-CUDA / Ubuntu 22.04
-CUDA / Ubuntu 24.04
-```
+The [Docker publication workflow](../../.github/workflows/publish-docker.yml)
+builds the TBB and CUDA images for both Ubuntu 22.04 and 24.04. All four
+combinations target `linux/amd64`.
 
 Each image is loaded and checked before upload. The checks cover Python package
 dependencies, installed engine and version, NumPy and math imports, native
 executable linkage, and the maintained simulation example for TBB. CUDA images
 are built and inspected without claiming a GPU runtime test.
 
-The registry is `ghcr.io/wontae-lee/atlas-engine-dev`. Tags generated from the
-package version, backend, Ubuntu version, and source commit are:
+The registry is `ghcr.io/wontae-lee/atlas-engine-dev`. Choose a tag by the
+version or source identity you need.
 
 | Tag pattern | Meaning |
 |---|---|
@@ -122,7 +100,7 @@ package version, backend, Ubuntu version, and source commit are:
 The release workflow grants `packages: write` and publishes the already checked
 images. Manual dry runs are available through **Actions → Publish Docker** with
 its publish input disabled. GHCR package visibility and repository access remain
-repository-owner settings; the workflow does not change them.
+under the repository owner’s control.
 
 Runtime commands and build arguments are documented in the
 [Docker guide](docker.md).
@@ -139,3 +117,7 @@ separate metadata change when appropriate. The next invocation of
 `bump_version.py` removes that release-specific DOI while preparing the next
 version. Keep the concept DOI in the README badge and the release-specific DOI
 in `CITATION.cff`.
+
+---
+
+[← Continuous integration](ci.md) · [Contents](../README.md)
